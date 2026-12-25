@@ -1,0 +1,11 @@
+{
+  "name": "rem-planner",
+  "version": "0.1.0",
+  "private": true,
+  "description": "Офлайн-планировщик строительства частного дома",
+  "type": "commonjs",
+  "engines": { "node": ">=22" },
+  "scripts": {
+    "test": "node --test"
+  }
+}
