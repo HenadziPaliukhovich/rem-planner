@@ -1,0 +1,114 @@
+:root {
+  --text: #23211f;
+  --muted: #625c56;
+  --line: #d8d2ca;
+  --page: #f6f3ef;
+  --accent: #a3421f;
+  --bad: #b3261e;
+  --good: #2e6b3a;
+}
+
+* { box-sizing: border-box; }
+[hidden] { display: none !important; }
+
+body {
+  max-width: 1000px;
+  margin: 0 auto;
+  padding: 16px;
+  background: var(--page);
+  color: var(--text);
+  font: 16px/1.45 system-ui, sans-serif;
+  overflow-wrap: anywhere;
+}
+
+h1 { margin: 0; font-size: 1.5rem; }
+h2 { margin: 0 0 12px; font-size: 1.25rem; }
+h3 { margin: 24px 0 8px; font-size: 1.05rem; }
+p { margin: 0 0 12px; }
+
+header { display: flex; flex-wrap: wrap; gap: 12px; align-items: center; justify-content: space-between; }
+nav { display: flex; flex-wrap: wrap; gap: 6px; margin: 16px 0; }
+section { display: none; }
+section.active { display: block; }
+.print-only { display: none; }
+
+button, input, select, textarea {
+  min-height: 44px;
+  padding: 8px 12px;
+  border: 1px solid #8f867c;
+  border-radius: 8px;
+  background: #fff;
+  color: inherit;
+  font: inherit;
+}
+button { cursor: pointer; }
+button:disabled { opacity: 0.5; cursor: default; }
+button.primary, nav button[aria-current] { border-color: var(--accent); background: var(--accent); color: #fff; }
+button.danger { border-color: var(--bad); background: var(--bad); color: #fff; }
+:focus-visible { outline: 3px solid #2563a8; outline-offset: 2px; }
+
+.actions { display: flex; flex-wrap: wrap; gap: 8px; }
+.muted { color: var(--muted); }
+.error { color: var(--bad); }
+.over { color: var(--bad); font-weight: 600; }
+#notice:empty { display: none; }
+
+.stage { margin-bottom: 8px; padding: 0 12px; border: 1px solid var(--line); border-radius: 8px; background: #fff; }
+.stage[open] { padding-bottom: 12px; }
+summary { display: flex; flex-wrap: wrap; gap: 4px 12px; align-items: center; padding: 12px 0; cursor: pointer; }
+.stage-title { flex: 1 1 200px; font-weight: 600; }
+.badge { padding: 0 8px; border-radius: 8px; background: var(--bad); color: #fff; font-size: 0.875rem; }
+progress { flex-basis: 100%; width: 100%; height: 8px; accent-color: var(--good); }
+
+.cards { margin: 0; padding: 0; list-style: none; }
+.card {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 8px 16px;
+  align-items: flex-start;
+  margin: 8px 0;
+  padding: 12px;
+  border: 1px solid var(--line);
+  border-left: 4px solid #8f867c;
+  border-radius: 8px;
+  background: #fff;
+}
+.card.overdue { border-left-color: var(--bad); background: #fdf0ee; }
+.card.done { border-left-color: var(--good); }
+.card-body { flex: 1 1 260px; min-width: 0; white-space: pre-line; }
+.card-title { margin: 0 0 4px; font-weight: 600; }
+.fact { margin: 0; font-size: 0.9375rem; }
+.fact b { color: var(--muted); font-weight: 400; }
+
+section > button { margin-bottom: 12px; }
+
+table { width: 100%; overflow-wrap: break-word; margin: 16px 0; border-collapse: collapse; background: #fff; }
+caption { padding: 8px 0; font-weight: 600; text-align: left; }
+th, td { padding: 8px; border: 1px solid var(--line); text-align: left; font-variant-numeric: tabular-nums; }
+
+dialog { width: min(520px, calc(100% - 24px)); padding: 20px; border: 0; border-radius: 12px; color: inherit; }
+dialog::backdrop { background: rgb(0 0 0 / 50%); }
+.field { display: grid; gap: 4px; margin-bottom: 12px; }
+.field input, .field select, .field textarea { width: 100%; min-width: 0; }
+[aria-invalid="true"] { border-color: var(--bad); }
+
+/* На телефоне строка таблицы превращается в карточку. */
+@media screen and (max-width: 640px) {
+  thead { display: none; }
+  table, caption, tbody, tr, td { display: block; }
+  table { background: none; }
+  tr { margin-bottom: 8px; border: 1px solid var(--line); border-radius: 8px; background: #fff; }
+  td { display: flex; gap: 12px; justify-content: space-between; padding: 6px 12px; border: 0; }
+  td::before { content: attr(data-label); color: var(--muted); }
+}
+
+@media print {
+  body { max-width: none; padding: 0; background: none; font-size: 11pt; }
+  section { display: block; margin-bottom: 20px; }
+  .print-only { display: block; }
+  nav, button, header .actions, #notice, dialog { display: none !important; }
+  .card, tr { break-inside: avoid; }
+  h2, summary { break-after: avoid; }
+  .badge { padding: 0; color: var(--bad); }
+  select { min-height: 0; padding: 0 4px; border: 0; appearance: none; }
+}
