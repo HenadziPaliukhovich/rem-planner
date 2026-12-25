@@ -4,7 +4,7 @@ const assert = require('node:assert/strict');
 require('../js/model.js');
 require('../js/storage.js');
 
-const { KEY, load, save } = globalThis.Rem.storage;
+const { KEY, V1_KEY, load, save } = globalThis.Rem.storage;
 const { emptyState } = globalThis.Rem.model;
 
 function fakeStorage(initial = {}) {
@@ -37,4 +37,15 @@ test('недоступное хранилище: чтение сообщает �
   const denied = () => { throw new Error('denied'); };
   assert.match(load(denied).error, /доступ/);
   assert.throws(() => save(denied, emptyState()), /denied/);
+});
+
+test('перед первой записью в новом формате копия первой версии сохраняется', () => {
+  const old = JSON.stringify({ version: 1, tasks: [], checks: [], budget: [], defects: [], decisions: [] });
+  const { get, data } = fakeStorage({ [KEY]: old });
+  const { state } = load(get);
+  assert.equal(data[KEY], old);
+  save(get, state);
+  save(get, state);
+  assert.equal(data[V1_KEY], old);
+  assert.equal(JSON.parse(data[KEY]).version, 2);
 });
