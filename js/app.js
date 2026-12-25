@@ -1,303 +1,157 @@
-// Экран приложения: показывает данные и сохраняет изменения.
+// Каркас страницы: меню, адреса разделов, поиск, печать, импорт и экспорт.
 (function (root) {
   'use strict';
 
-  const { STAGES, HIDDEN_WORKS, CURRENCIES, FIELDS, KIND_TITLES, parseState } = root.Rem.model;
-  const { isoDate, isOverdue, progress, sumItems, totalsByCurrency, totalsByStage } = root.Rem.calc;
-  const { el, button, select, confirmDialog, recordDialog, download } = root.Rem.ui;
+  const { el, button, confirmDialog, openDialog, download, ready } = root.Rem.ui;
   const storage = root.Rem.storage;
-  const browserStorage = () => root.localStorage;
+  const views = root.Rem.views;
+  const core = root.Rem.core;
+  const { app, today, showDate } = core;
 
-  const TABS = [
-    ['stages', 'Этапы', renderStages],
-    ['checks', 'Скрытые работы', renderChecks],
-    ['budget', 'Бюджет', renderBudget],
-    ['defects', 'Дефекты', renderDefects],
-    ['decisions', 'Решения', renderDecisions],
+  // Группа меню: название и разделы [id, название].
+  const GROUPS = [
+    ['Сводка', [['home', 'Сводка']]],
+    ['Работы', [['stages', 'Этапы'], ['timeline', 'Сроки'], ['checks', 'Скрытые работы'], ['lists', 'Чек-листы']]],
+    ['Деньги', [['budget', 'Бюджет'], ['expenses', 'Расходы'], ['payments', 'План платежей']]],
+    ['Материалы', [['materials', 'Материалы'], ['calc', 'Расчёты']]],
+    ['Люди', [['contacts', 'Контакты'], ['orders', 'Наряды']]],
+    ['Документы', [['documents', 'Документы']]],
+    ['Качество', [['defects', 'Дефекты'], ['risks', 'Риски'], ['decisions', 'Решения']]],
+    ['Дневник', [['diary', 'Дневник'], ['report', 'Отчёт за неделю']]],
+    ['Дом', [['rooms', 'Помещения'], ['plan', 'План']]],
+    ['Данные', [['data', 'Данные'], ['log', 'История']]],
   ];
+  const TABS = GROUPS.flatMap(([, tabs]) => tabs);
+  // Что входит в печать всего проекта.
+  const NOT_PRINTED = ['home', 'calc', 'data', 'log', 'report'];
 
   const main = document.getElementById('main');
   const nav = document.getElementById('tabs');
-  const notice = document.getElementById('notice');
+  const subnav = document.getElementById('subtabs');
+  const searchInput = document.getElementById('search');
   const fileInput = document.getElementById('import-file');
-
-  let { state, error: loadError, raw: storedText } = storage.load(browserStorage);
-  let activeTab = 'stages';
-  const openStages = new Set();
-
-  const today = () => isoDate(new Date());
-  // randomUUID недоступен при открытии по http с телефона.
-  const newId = () => `${Date.now().toString(36)}-${Math.random().toString(36).slice(2, 10)}`;
-  const stageTitle = (id) => STAGES.find((stage) => stage.id === id).title;
-  const optionsOf = (kind, name) => FIELDS[kind].find((field) => field.name === name).options;
-  const optionTitle = (kind, name, value) => optionsOf(kind, name).find(([key]) => key === value)[1];
-  const showDate = (iso) => iso.split('-').reverse().join('.');
-  const showMoney = (value) => value.toLocaleString('ru-RU', { minimumFractionDigits: 2, maximumFractionDigits: 2 });
-  const showDiff = (value) => (value > 0 ? '+' : '') + showMoney(value);
-  const showPercent = (value) => (value === null ? '—' : `${value}%`);
-
-  function notify(text, isError = false) {
-    notice.textContent = text;
-    notice.classList.toggle('error', isError);
-  }
-
-  // Новое состояние принимается, только если оно записалось.
-  function commit(next) {
-    try {
-      storage.save(browserStorage, next);
-    } catch {
-      throw new Error('Не удалось сохранить: нет места или доступа к хранилищу. Изменение не принято.');
-    }
-    state = next;
-    loadError = '';
-    notify('');
-    render();
-  }
-
-  function saveRecord(kind, id, record) {
-    const list = state[kind];
-    const next = list.some((item) => item.id === id)
-      ? list.map((item) => (item.id === id ? { ...item, ...record } : item))
-      : [...list, { id, ...record }];
-    commit({ ...state, [kind]: next });
-  }
-
-  function addButton(kind, text, title, initial, id = `add-${kind}`) {
-    return button(text, () => recordDialog(kind, title, initial(), (record) => saveRecord(kind, newId(), record)),
-      { id, class: 'primary' });
-  }
-
-  function editButton(kind, item, title) {
-    return button('Изменить',
-      () => recordDialog(kind, title, item, (record) => saveRecord(kind, item.id, record)),
-      { id: `edit-${kind}-${item.id}` });
-  }
-
-  function deleteButton(kind, item) {
-    return button('Удалить', () => confirmDialog('Удалить запись?', item.title, 'Удалить',
-      () => commit({ ...state, [kind]: state[kind].filter(({ id }) => id !== item.id) })),
-    { id: `delete-${kind}-${item.id}` });
-  }
-
-  function statusSelect(kind, item) {
-    return select(optionsOf(kind, 'status'), item.status, {
-      id: `status-${kind}-${item.id}`,
-      'aria-label': `Статус: ${item.title}`,
-      onchange: (event) => {
-        try {
-          saveRecord(kind, item.id, { status: event.target.value });
-        } catch (error) {
-          event.target.value = item.status;
-          notify(error.message, true);
-        }
-      },
-    });
-  }
-
-  const empty = (text) => el('p', { class: 'muted' }, text);
-  const fact = (label, value) => (value ? el('p', { class: 'fact' }, el('b', {}, `${label}: `), value) : null);
-
-  function card(title, details, controls, modifier = '') {
-    return el('li', { class: `card ${modifier}` },
-      el('div', { class: 'card-body' }, el('p', { class: 'card-title' }, title), ...details),
-      el('div', { class: 'actions' }, ...controls));
-  }
-
-  function taskCard(task) {
-    const overdue = isOverdue(task, today());
-    const due = task.due ? showDate(task.due) + (overdue ? ' — просрочено' : '') : '';
-    return card(task.title, [fact('Исполнитель', task.assignee), fact('Срок', due)],
-      [statusSelect('tasks', task), editButton('tasks', task, 'Изменить задачу'), deleteButton('tasks', task)],
-      overdue ? 'overdue' : '');
-  }
-
-  function renderStages() {
-    const all = progress(state.tasks, today());
-    const summary = all.total === 0
-      ? 'Задач пока нет. Откройте этап и добавьте первую.'
-      : `Готово задач: ${all.done} из ${all.total} (${all.percent}%). Просрочено: ${all.overdue}.`;
-    return [el('p', {}, summary), ...STAGES.map((stage) => {
-      const tasks = state.tasks.filter((task) => task.stageId === stage.id);
-      const { percent, total, done, overdue } = progress(tasks, today());
-      const label = `Выполнение: ${stage.title}`;
-      return el('details', {
-        class: 'stage',
-        open: openStages.has(stage.id),
-        ontoggle: (event) => (event.target.open ? openStages.add(stage.id) : openStages.delete(stage.id)),
-      },
-      el('summary', { id: `stage-${stage.id}` },
-        el('span', { class: 'stage-title' }, stage.title),
-        overdue ? el('span', { class: 'badge' }, `Просрочено: ${overdue}`) : null,
-        el('span', { class: 'muted' }, total ? `${percent}% (${done} из ${total})` : 'нет задач'),
-        el('progress', { max: 100, value: percent || 0, 'aria-label': label })),
-      stage.hint ? empty(stage.hint) : null,
-      el('ul', { class: 'cards' }, ...tasks.map(taskCard)),
-      addButton('tasks', 'Добавить задачу', 'Новая задача',
-        () => ({ title: '', stageId: stage.id, assignee: '', due: '', status: 'todo' }), `add-task-${stage.id}`));
-    })];
-  }
-
-  function renderChecks() {
-    const done = state.checks.filter((check) => check.date).length;
-    return [
-      el('p', {}, `Проверено: ${done} из ${HIDDEN_WORKS.length}. Зафиксируйте работы до того, как конструкцию закроют.`),
-      el('ul', { class: 'cards' }, ...HIDDEN_WORKS.map((work) => {
-        const check = state.checks.find(({ id }) => id === work.id);
-        const edit = button(check.date ? 'Изменить' : 'Отметить',
-          () => recordDialog('checks', work.title, { ...check, date: check.date || today() },
-            (record) => saveRecord('checks', work.id, record)),
-          { id: `edit-checks-${work.id}`, class: check.date ? '' : 'primary' });
-        return card(work.title, [
-          fact('Этап', stageTitle(work.stageId)),
-          fact('Состояние', check.date ? `✓ проверено ${showDate(check.date)}` : 'не проверено'),
-          fact('Заметка', check.note),
-        ], [edit], check.date ? 'done' : '');
-      })),
-    ];
-  }
-
-  function table(caption, headers, rows) {
-    return el('table', {},
-      el('caption', {}, caption),
-      el('thead', {}, el('tr', {}, ...headers.map((header) => el('th', { scope: 'col' }, header)))),
-      el('tbody', {}, ...rows.map((cells) => el('tr', {},
-        ...cells.map((cell, index) => el('td', { 'data-label': headers[index] }, cell))))));
-  }
-
-  const diffCell = (diff) => el('span', { class: diff > 0 ? 'over' : '' }, showDiff(diff));
-  const totalCells = (total) =>
-    [showMoney(total.plan), showMoney(total.actual), diffCell(total.diff), showPercent(total.percent)];
-
-  function renderBudget() {
-    const add = addButton('budget', 'Добавить статью', 'Новая статья бюджета',
-      () => ({ title: '', stageId: STAGES[0].id, plan: 0, actual: 0, currency: CURRENCIES[0] }));
-    const items = state.budget;
-    if (items.length === 0) return [add, empty('Статей пока нет.')];
-    const headers = ['План', 'Факт', 'Отклонение', 'Факт от плана'];
-    return [
-      add,
-      empty('Отклонение = факт − план, плюс означает перерасход. Валюты не складываются и не пересчитываются.'),
-      table('Итого по валютам', ['Валюта', ...headers],
-        totalsByCurrency(items, CURRENCIES).map((total) => [total.currency, ...totalCells(total)])),
-      table('По этапам', ['Этап', 'Валюта', ...headers],
-        totalsByStage(items, STAGES, CURRENCIES)
-          .map((total) => [stageTitle(total.stageId), total.currency, ...totalCells(total)])),
-      el('h3', {}, 'Статьи'),
-      el('ul', { class: 'cards' }, ...items.map((item) => card(item.title, [
-        fact('Этап', stageTitle(item.stageId)),
-        fact('План', `${showMoney(item.plan)} ${item.currency}`),
-        fact('Факт', `${showMoney(item.actual)} ${item.currency}`),
-        fact('Отклонение', `${showDiff(sumItems([item]).diff)} ${item.currency}`),
-      ], [editButton('budget', item, 'Изменить статью'), deleteButton('budget', item)],
-      item.actual > item.plan ? 'overdue' : ''))),
-    ];
-  }
-
-  function renderDefects() {
-    return [
-      addButton('defects', 'Добавить дефект', 'Новый дефект',
-        () => ({ title: '', location: '', assignee: '', date: today(), severity: 'medium', status: 'open' })),
-      state.defects.length ? null : empty('Дефектов пока нет.'),
-      el('ul', { class: 'cards' }, ...state.defects.map((defect) => card(defect.title, [
-        fact('Критичность', optionTitle('defects', 'severity', defect.severity)),
-        fact('Где', defect.location),
-        fact('Ответственный', defect.assignee),
-        fact('Обнаружен', defect.date && showDate(defect.date)),
-      ], [statusSelect('defects', defect), editButton('defects', defect, 'Изменить дефект'),
-        deleteButton('defects', defect)],
-      defect.status === 'accepted' ? 'done' : ''))),
-    ];
-  }
-
-  function renderDecisions() {
-    return [
-      addButton('decisions', 'Добавить решение', 'Новое решение',
-        () => ({ title: '', date: today(), reason: '', alternatives: '', status: 'accepted' })),
-      state.decisions.length ? null : empty('Решений пока нет.'),
-      el('ul', { class: 'cards' }, ...state.decisions.map((decision) => card(decision.title, [
-        fact('Когда', decision.date && showDate(decision.date)),
-        fact('Почему', decision.reason),
-        fact('Отклонённые альтернативы', decision.alternatives),
-      ], [statusSelect('decisions', decision), editButton('decisions', decision, 'Изменить решение'),
-        deleteButton('decisions', decision)]))),
-    ];
-  }
+  let activeTab = 'home';
+  let printing = false;
 
   // Пока сохранённые данные не читаются, правка закрыта, чтобы их не затереть.
   function renderRecovery() {
-    const actions = storedText === null ? [] : [
-      button('Скачать сохранённые данные', () => download(storedText, 'rem-planner-damaged.json'), { id: 'save-damaged' }),
+    const actions = app.storedText === null ? [] : [
+      button('Скачать сохранённые данные', () => download(app.storedText, 'rem-planner-damaged.json'), { id: 'save-damaged' }),
       button('Начать заново', () => confirmDialog('Начать заново?',
-        'Сохранённые данные будут удалены. Сначала скачайте их.', 'Удалить и начать', () => commit(state)),
+        'Сохранённые данные будут удалены. Сначала скачайте их.', 'Удалить и начать', () => core.commit(app.state)),
       { id: 'start-over', class: 'danger' }),
     ];
     return el('section', { class: 'active' },
       el('h2', {}, 'Данные не открылись'),
-      el('p', {}, `${loadError}. Ничего не изменено. Можно импортировать рабочую копию.`),
+      el('p', {}, `${app.loadError}. Ничего не изменено. Можно импортировать рабочую копию.`),
       el('div', { class: 'actions' }, ...actions));
   }
 
+  const section = ([id, title], content) => el('section', { id, class: 'active' }, el('h2', {}, title), ...content.filter(Boolean));
+  const navLink = (id, text, current, prefix) => el('a', { href: `#${id}`, id: `${prefix}-${id}`, 'aria-current': current ? 'page' : undefined }, text);
+
   function render() {
     const focusedId = document.activeElement?.id;
-    const locked = loadError !== '';
-    document.getElementById('export').disabled = locked;
-    document.getElementById('print').disabled = locked;
-    document.getElementById('print-date').textContent = `Отчёт на ${showDate(today())}`;
-    nav.replaceChildren(...(locked ? [] : TABS.map(([id, title]) => button(title, () => {
-      activeTab = id;
-      render();
-    }, { id: `tab-${id}`, 'aria-current': id === activeTab ? 'page' : undefined }))));
-    main.replaceChildren(...(locked ? [renderRecovery()] : TABS.map(([id, title, content]) =>
-      el('section', { id, class: id === activeTab ? 'active' : '' },
-        el('h2', {}, title), ...content().filter((node) => node !== null)))));
-    if (focusedId) document.getElementById(focusedId)?.focus();
+    const locked = app.loadError !== '';
+    const query = searchInput.value;
+    const group = GROUPS.find(([, tabs]) => tabs.some(([id]) => id === activeTab));
+    delete document.body.dataset.print;
+    for (const id of ['export', 'print', 'search']) document.getElementById(id).disabled = locked;
+    document.getElementById('print-title').textContent = [app.state.settings[0].title, `Отчёт на ${showDate(today())}`].filter(Boolean).join('. ');
+    nav.replaceChildren(...(locked ? [] : GROUPS.map((item) => navLink(item[1][0][0], item[0], item === group && !query, 'group'))));
+    subnav.replaceChildren(...(locked || query || group[1].length === 1 ? [] : group[1].map(([id, title]) => navLink(id, title, id === activeTab, 'tab'))));
+    if (locked) main.replaceChildren(renderRecovery());
+    else if (printing) main.replaceChildren(...TABS.filter(([id]) => !NOT_PRINTED.includes(id)).map((tab) => section(tab, views[tab[0]].render())));
+    else if (query) main.replaceChildren(section(['found', 'Поиск'], views.home.renderSearch(query)));
+    else main.replaceChildren(section(TABS.find(([id]) => id === activeTab), views[activeTab].render()));
+    if (focusedId) document.getElementById(focusedId)?.focus({ preventScroll: true });
   }
 
-  async function importFile(file) {
-    let next;
-    try {
-      next = parseState(await file.text());
-    } catch (error) {
-      notify(`Файл не импортирован: ${error.message}. Текущие данные не изменены.`, true);
-      return;
-    }
-    const counts = ['tasks', 'budget', 'defects', 'decisions']
-      .map((kind) => `${KIND_TITLES[kind].toLowerCase()} — ${next[kind].length}`).join(', ');
-    confirmDialog('Заменить все данные?', `В файле: ${counts}. Текущие данные будут заменены.`, 'Заменить',
-      () => {
-        commit(next);
-        notify('Данные импортированы.');
-      });
+  // Адрес #раздел или #раздел/вид/id: кнопка «Назад» и ссылки работают как обычно.
+  function route() {
+    const [tab, kind, id] = location.hash.slice(1).split('/');
+    const known = TABS.some(([key]) => key === tab);
+    activeTab = known ? tab : 'home';
+    searchInput.value = '';
+    if (id) views[activeTab].reveal?.(kind, id);
+    render();
+    if (app.loadError) return;
+    nav.querySelector('[aria-current]')?.scrollIntoView({ block: 'nearest', inline: 'center' });
+    const target = id && document.getElementById(`card-${kind}-${id}`);
+    if (target) {
+      target.scrollIntoView({ block: 'center' });
+      (target.querySelector(':scope > summary') || target).focus({ preventScroll: true });
+      target.classList.add('found');
+    } else root.scrollTo(0, 0);
   }
 
-  document.getElementById('export').addEventListener('click', () =>
-    download(JSON.stringify(state, null, 2), `rem-planner-${today()}.json`));
+  // Печать текущего раздела или всего проекта. Фото и свёрнутые блоки готовятся заранее.
+  async function print(all) {
+    printing = all;
+    render();
+    await ready(main);
+    root.print();
+  }
+
+  app.render = render;
+  app.route = route;
+  app.print = print;
+
+  document.getElementById('export').addEventListener('click', () => views.data.exportProject(true));
   document.getElementById('import').addEventListener('click', () => fileInput.click());
   fileInput.addEventListener('change', () => {
     const [file] = fileInput.files;
-    if (file) importFile(file);
+    if (file) views.data.importFile(file);
     fileInput.value = '';
   });
-  document.getElementById('print').addEventListener('click', () => root.print());
+  document.getElementById('print').addEventListener('click', () => {
+    if (activeTab === 'home') {
+      print(true);
+      return;
+    }
+    const all = el('input', { type: 'radio', name: 'print-mode', id: 'print-all' });
+    const one = el('input', { type: 'radio', name: 'print-mode', id: 'print-one' });
+    one.checked = true;
+    const [, title] = TABS.find(([id]) => id === activeTab);
+    openDialog('Печать или PDF', [
+      el('label', { class: 'check' }, one, `Раздел «${title}»`), el('label', { class: 'check' }, all, 'Весь проект'),
+      el('p', { class: 'muted' }, 'Чтобы получить PDF, выберите в окне печати «Сохранить как PDF».'),
+    ], 'Печать', () => {
+      // Окно печати открывается после закрытия диалога.
+      setTimeout(() => print(all.checked));
+    });
+  });
 
-  // При печати раскрываем все этапы, затем возвращаем как было.
+  searchInput.addEventListener('input', render);
+  document.getElementById('search-form').addEventListener('submit', (event) => event.preventDefault());
+
+  // При печати раскрываем свёрнутое, затем возвращаем как было.
   root.addEventListener('beforeprint', () => {
-    for (const stage of main.querySelectorAll('details:not([open])')) {
-      stage.dataset.closed = '';
-      stage.open = true;
+    for (const node of main.querySelectorAll('details:not([open])')) {
+      node.dataset.closed = '';
+      node.open = true;
     }
   });
   root.addEventListener('afterprint', () => {
-    for (const stage of main.querySelectorAll('details[data-closed]')) {
-      delete stage.dataset.closed;
-      stage.open = false;
+    delete document.body.dataset.print;
+    for (const node of main.querySelectorAll('details[data-closed]')) {
+      delete node.dataset.closed;
+      node.open = false;
+    }
+    if (printing) {
+      printing = false;
+      setTimeout(render);
     }
   });
+
+  root.addEventListener('hashchange', route);
 
   // Изменения из другой вкладки подхватываем сразу, чтобы вкладки не затирали друг друга.
   root.addEventListener('storage', (event) => {
     if (event.key !== storage.KEY && event.key !== null) return;
-    ({ state, error: loadError, raw: storedText } = storage.load(browserStorage));
+    const loaded = storage.load(() => root.localStorage);
+    Object.assign(app, { state: loaded.state, loadError: loaded.error, storedText: loaded.raw });
+    core.notify('');
     render();
   });
 
@@ -305,5 +159,6 @@
     navigator.serviceWorker.register('sw.js').catch(() => {});
   }
 
-  render();
+  route();
+  if (!app.loadError) root.Rem.files.clean(app.state).catch(() => {});
 })(globalThis);
