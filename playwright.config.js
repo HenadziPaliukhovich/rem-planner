@@ -11,7 +11,6 @@ module.exports = defineConfig({
   use: {
     baseURL: `http://localhost:${PORT}/`,
     locale: 'ru-RU',
-    timezoneId: 'Europe/Minsk',
     // Свой Chromium вместо того, что ставит Playwright.
     launchOptions: { executablePath: process.env.CHROMIUM_PATH || undefined },
   },
