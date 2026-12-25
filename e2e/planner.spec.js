@@ -41,16 +41,20 @@ async function importFile(page, path, mode) {
   await expect(page.getByRole('dialog')).toHaveCount(0);
 }
 
-test.beforeEach(async ({ page }) => {
-  const problems = [];
+let problems;
+function watch(page) {
   page.on('pageerror', (error) => problems.push(error.message));
   page.on('console', (message) => { if (message.type() === 'error') problems.push(message.text()); });
-  page.problems = problems;
+}
+
+test.beforeEach(async ({ page }) => {
+  problems = [];
+  watch(page);
   await page.goto('./');
 });
 
-test.afterEach(async ({ page }) => {
-  expect(page.problems).toEqual([]);
+test.afterEach(() => {
+  expect(problems).toEqual([]);
 });
 
 test('путь стройки: этап, задачи, бюджет, расход с чеком, сводка, закрытие этапа', async ({ page }) => {
@@ -173,6 +177,7 @@ test('два устройства: копия, правки с обеих сто
 
   const context = await browser.newContext(test.info().project.use);
   const second = await context.newPage();
+  watch(second);
   await second.goto(new URL('./', page.url()).href);
   await importFile(second, await exportFile(page), 'merge');
 
