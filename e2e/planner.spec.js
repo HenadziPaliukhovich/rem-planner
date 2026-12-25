@@ -1,0 +1,306 @@
+'use strict';
+const { test, expect } = require('@playwright/test');
+const { readFileSync } = require('node:fs');
+
+const pad = (number) => String(number).padStart(2, '0');
+function day(offset = 0) {
+  const date = new Date();
+  date.setDate(date.getDate() + offset);
+  return `${date.getFullYear()}-${pad(date.getMonth() + 1)}-${pad(date.getDate())}`;
+}
+
+// Красный прямоугольник как «фото с телефона».
+async function photo(page) {
+  const base64 = await page.evaluate(() => {
+    const canvas = document.createElement('canvas');
+    canvas.width = 2400;
+    canvas.height = 1200;
+    const context = canvas.getContext('2d');
+    context.fillStyle = '#c00';
+    context.fillRect(0, 0, 2400, 1200);
+    return canvas.toDataURL('image/png').split(',')[1];
+  });
+  return { name: 'chek.png', mimeType: 'image/png', buffer: Buffer.from(base64, 'base64') };
+}
+
+const save = (page, name = 'Сохранить') => page.getByRole('dialog').getByRole('button', { name, exact: true }).click();
+const open = (page, tab) => page.goto(`./#${tab}`);
+const card = (page, text) => page.locator('.card', { hasText: text });
+
+async function exportFile(page) {
+  await open(page, 'data');
+  const [download] = await Promise.all([page.waitForEvent('download'), page.locator('#export-full').click()]);
+  await expect(page.locator('#notice')).toContainText('Копия сохранена');
+  return download.path();
+}
+
+async function importFile(page, path, mode) {
+  await page.locator('#import-file').setInputFiles({ name: 'copy.json', mimeType: 'application/json', buffer: readFileSync(path) });
+  await page.locator(`#mode-${mode}`).check();
+  await save(page, 'Импортировать');
+  await expect(page.getByRole('dialog')).toHaveCount(0);
+}
+
+test.beforeEach(async ({ page }) => {
+  const problems = [];
+  page.on('pageerror', (error) => problems.push(error.message));
+  page.on('console', (message) => { if (message.type() === 'error') problems.push(message.text()); });
+  page.problems = problems;
+  await page.goto('./');
+});
+
+test.afterEach(async ({ page }) => {
+  expect(page.problems).toEqual([]);
+});
+
+test('путь стройки: этап, задачи, бюджет, расход с чеком, сводка, закрытие этапа', async ({ page }) => {
+  await open(page, 'stages');
+  await page.locator('#stage-foundation').click();
+  await page.locator('#edit-stages-foundation').click();
+  await page.getByLabel('Начало по плану').fill(day(-10));
+  await page.getByLabel('Окончание по плану').fill(day(10));
+  await save(page);
+
+  // Вторая задача ждёт первую.
+  await page.locator('#add-task-foundation').click();
+  await page.getByLabel('Задача *').fill('Связать арматуру');
+  await page.getByLabel('Срок').fill(day(-1));
+  await save(page);
+  await page.locator('#add-task-foundation').click();
+  await page.getByLabel('Задача *').fill('Залить бетон');
+  await page.getByLabel('Срок').fill(day(3));
+  await page.getByRole('checkbox', { name: 'Связать арматуру' }).check();
+  await save(page);
+  await page.getByLabel('Статус: Залить бетон').selectOption('done');
+  await expect(page.locator('#notice')).toContainText('Сначала завершите: Связать арматуру');
+  await expect(page.getByLabel('Статус: Залить бетон')).toHaveValue('todo');
+
+  // Бюджет и расход с фото чека.
+  await open(page, 'budget');
+  await page.locator('#add-budget').click();
+  await page.getByLabel('Статья *').fill('Бетон на фундамент');
+  await page.getByLabel('Этап').selectOption('foundation');
+  await page.getByLabel('План').fill('5 000');
+  await save(page);
+  await page.getByRole('button', { name: 'Записать расход' }).click();
+  await page.getByLabel('Сумма *').fill('1200,50');
+  await page.getByLabel('Чек, накладная').setInputFiles(await photo(page));
+  await expect(page.locator('.thumb-edit img')).toBeVisible();
+  await save(page);
+  await expect(card(page, 'Бетон на фундамент')).toContainText('1 200,50 BYN');
+  await expect(page.locator('#forecast')).toContainText('5 000,00 BYN');
+
+  // Сводка видит просрочку и деньги; данные и фото переживают перезагрузку.
+  await open(page, 'home');
+  await page.reload();
+  await expect(page.locator('#tile-money')).toContainText('1 200,50 BYN');
+  await expect(page.getByRole('heading', { name: 'Просрочено: 1' })).toBeVisible();
+  await page.getByRole('button', { name: 'Связать арматуру' }).click();
+  await expect(page.getByLabel('Статус: Связать арматуру')).toBeVisible();
+  await open(page, 'expenses');
+  await page.locator('.card .thumb').click();
+  await expect.poll(() => page.locator('dialog .photo').evaluate((image) => image.naturalWidth)).toBe(1600);
+  await save(page, 'Закрыть');
+
+  // Этап не закрывается, пока не проверены скрытые работы.
+  await open(page, 'stages');
+  await page.getByLabel('Статус: Связать арматуру').selectOption('done');
+  await page.getByLabel('Статус: Залить бетон').selectOption('done');
+  await page.locator('#close-foundation').click();
+  await expect(page.getByRole('dialog')).toContainText('не проверены скрытые работы: 1');
+  await save(page, 'Закрыть');
+  await open(page, 'checks');
+  await page.locator('#edit-checks-rebar').click();
+  await save(page);
+  await open(page, 'stages');
+  await page.locator('#close-foundation').click();
+  await expect(page.locator('#stage-foundation')).toContainText('закрыт');
+});
+
+test('наряд, материал и платёж сходятся в журнале расходов', async ({ page }) => {
+  await open(page, 'contacts');
+  await page.locator('#add-contacts').click();
+  await page.getByLabel('Имя или название *').fill('Бригада каменщиков');
+  await expect(page.getByLabel('Расстояние до участка, км')).toBeHidden();
+  await save(page);
+  await open(page, 'orders');
+  await page.locator('#order-template').selectOption({ label: 'Кладка стен' });
+  await page.getByLabel('Исполнитель').selectOption({ label: 'Бригада каменщиков' });
+  await page.getByLabel('Объём').fill('10');
+  await page.getByLabel('Расценка за единицу').fill('100');
+  await save(page);
+  await page.getByRole('button', { name: 'Оплата' }).click();
+  await page.getByLabel('Сумма *').fill('400');
+  await save(page);
+  await expect(card(page, 'Кладка стен')).toContainText('Осталось оплатить: 600,00 BYN');
+
+  await open(page, 'calc');
+  await page.getByLabel('Площадь за вычетом проёмов, м²').fill('12');
+  await expect(page.locator('#calc-result')).toContainText('Блоков: 105 шт.');
+  await page.getByRole('button', { name: 'В материалы' }).click();
+  await page.getByLabel('Цена за единицу').fill('10');
+  await save(page);
+  await open(page, 'payments');
+  await expect(page.locator('main')).toContainText('1 050,00 BYN');
+  await open(page, 'materials');
+  await page.getByRole('button', { name: 'Купить' }).click();
+  await save(page, 'Записать покупку');
+  await expect(card(page, 'Блоки')).toContainText('105 / 105 / 0 шт.');
+  await open(page, 'payments');
+  await expect(page.locator('main')).toContainText('Платежей пока нет');
+
+  await page.locator('#add-payments').click();
+  await page.getByLabel('За что *').fill('Кран');
+  await page.getByLabel('Сумма *').fill('300');
+  await save(page);
+  await page.getByRole('button', { name: 'Оплачено' }).click();
+  await save(page, 'Записать оплату');
+  await open(page, 'expenses');
+  await expect(page.locator('main')).toContainText('Записей: 3. Всего: 1 750,00 BYN');
+});
+
+test('два устройства: копия, правки с обеих сторон, объединение и совпадение данных', async ({ page, browser }) => {
+  await open(page, 'diary');
+  await page.locator('#add-diary').click();
+  await page.getByLabel('Что происходило *').fill('Привезли блоки');
+  await page.getByLabel('Фото').setInputFiles(await photo(page));
+  await expect(page.locator('.thumb-edit img')).toBeVisible();
+  await save(page);
+  await open(page, 'defects');
+  await page.locator('#add-defects').click();
+  await page.getByLabel('Описание *').fill('Скол блока');
+  await save(page);
+
+  const context = await browser.newContext(test.info().project.use);
+  const second = await context.newPage();
+  await second.goto(new URL('./', page.url()).href);
+  await importFile(second, await exportFile(page), 'merge');
+
+  // Первый удаляет дефект и добавляет решение, второй меняет запись дневника.
+  await open(page, 'defects');
+  await page.getByRole('button', { name: 'Удалить' }).click();
+  await save(page, 'Удалить');
+  await open(page, 'decisions');
+  await page.locator('#add-decisions').click();
+  await page.getByLabel('Что решили *').fill('Газобетон D500');
+  await save(page);
+  await second.goto(new URL('./#diary', page.url()).href);
+  await expect.poll(() => second.locator('.card .thumb img').evaluate((image) => image.naturalWidth)).toBe(1600);
+  await second.getByRole('button', { name: 'Изменить' }).click();
+  await second.getByLabel('Погода').fill('Солнечно');
+  await save(second);
+
+  await importFile(second, await exportFile(page), 'merge');
+  await importFile(page, await exportFile(second), 'merge');
+  for (const one of [page, second]) {
+    await one.goto(new URL('./#diary', page.url()).href);
+    await expect(card(one, 'Привезли блоки')).toContainText('Солнечно');
+    await one.goto(new URL('./#defects', page.url()).href);
+    await expect(one.locator('main')).toContainText('Дефектов пока нет');
+    await one.goto(new URL('./#decisions', page.url()).href);
+    await expect(card(one, 'Газобетон D500')).toBeVisible();
+  }
+  const content = (one) => one.evaluate(() => {
+    const data = JSON.parse(localStorage.getItem('rem-planner:data'));
+    for (const value of Object.values(data)) if (Array.isArray(value)) value.sort((a, b) => (a.id < b.id ? -1 : 1));
+    return data;
+  });
+  expect(await content(page)).toEqual(await content(second));
+  await context.close();
+});
+
+test('данные первой версии открываются и сохраняются', async ({ page }) => {
+  const old = {
+    version: 1,
+    tasks: [{ id: 't1', title: 'Разметка', stageId: 'zero', assignee: 'Я', due: '2030-05-01', status: 'done' }],
+    checks: [{ id: 'rebar', date: '2030-05-02', note: 'Шаг проверен' }],
+    budget: [{ id: 'b1', title: 'Щебень', stageId: 'zero', plan: 100, actual: 150, currency: 'USD' }],
+    defects: [], decisions: [],
+  };
+  await page.evaluate((data) => localStorage.setItem('rem-planner:data', JSON.stringify(data)), old);
+  await open(page, 'budget');
+  await page.reload();
+  await expect(card(page, 'Щебень')).toContainText('150,00 USD');
+  await open(page, 'stages');
+  await page.locator('#stage-zero').click();
+  await page.getByLabel('Статус: Разметка').selectOption('doing');
+  const [now, copy] = await page.evaluate(() => ['data', 'data-v1'].map((key) => JSON.parse(localStorage.getItem(`rem-planner:${key}`))));
+  expect(now.version).toBe(2);
+  expect(now.checks[0].note).toBe('Шаг проверен');
+  expect(copy).toEqual(old);
+});
+
+test('клавиатура: план двигается стрелками, поиск находит, Esc закрывает окно', async ({ page }) => {
+  await open(page, 'plan');
+  await page.locator('#add-plan-room').click();
+  await page.getByLabel('Помещение *').fill('Кухня');
+  await page.getByLabel('Длина, м (по горизонтали)').fill('4');
+  await page.getByLabel('Ширина, м (по вертикали)').fill('3,5');
+  await page.keyboard.press('Enter');
+  const room = page.getByRole('button', { name: /^Кухня/ });
+  await expect(room).toContainText('14 м²');
+  await room.focus();
+  await page.keyboard.press('Shift+ArrowRight');
+  await page.keyboard.press('ArrowDown');
+  await expect(room).toBeFocused();
+  await expect(room).toHaveAttribute('transform', 'translate(1 0.1)');
+  await page.locator('#plan-moving').check();
+  const box = await room.boundingBox();
+  const meter = (await room.locator('rect').boundingBox()).width / 4.12;
+  await page.mouse.move(box.x + 30, box.y + 30);
+  await page.mouse.down();
+  await page.mouse.move(box.x + 30 + meter * 2, box.y + 30 + meter, { steps: 5 });
+  await page.mouse.up();
+  await expect(room).toHaveAttribute('transform', 'translate(3 1.1)');
+  await room.focus();
+  await page.keyboard.press('Enter');
+  await expect(page.getByRole('dialog')).toBeVisible();
+  await page.keyboard.press('Escape');
+  await expect(page.getByRole('dialog')).toHaveCount(0);
+  await page.locator('#search').fill('кух');
+  await page.getByRole('main').getByRole('button', { name: 'Кухня' }).click();
+  await expect(page).toHaveURL(/#rooms\/rooms\//);
+  await expect(card(page, 'Кухня')).toBeFocused();
+});
+
+test('офлайн: страница открывается без сети', async ({ page, context }) => {
+  await page.evaluate(() => navigator.serviceWorker.ready);
+  await expect.poll(() => page.evaluate(() => Boolean(navigator.serviceWorker.controller))).toBe(true);
+  await context.setOffline(true);
+  await page.reload();
+  await page.locator('#quick-expense').click();
+  await page.getByLabel('За что *').fill('Песок');
+  await page.getByLabel('Сумма *').fill('50');
+  await save(page);
+  await expect(page.locator('#tile-money')).toContainText('50,00 BYN');
+  await context.setOffline(false);
+});
+
+test('ни один раздел не шире экрана, в печати есть все разделы', async ({ page }) => {
+  await page.evaluate(() => { window.print = () => { document.body.dataset.printed = 'yes'; }; });
+  const tabs = ['home', 'stages', 'timeline', 'checks', 'lists', 'budget', 'expenses', 'payments', 'materials', 'calc', 'contacts',
+    'orders', 'documents', 'defects', 'risks', 'decisions', 'diary', 'report', 'rooms', 'plan', 'data', 'log'];
+  await page.evaluate(() => {
+    const { core, seeds } = Rem;
+    const seed = (kind, items) => items.map(({ id, ...record }) => ({ kind, id, record }));
+    core.change([
+      ...seed('documents', seeds.documents), ...seed('risks', seeds.risks), ...seed('lists', seeds.lists), ...seed('criteria', seeds.criteria),
+      ...Rem.model.STAGES.map(({ id }, index) => ({ kind: 'stages', id, record: { start: `2030-${String(index + 1).padStart(2, '0')}-01`, end: `2030-${String(index + 1).padStart(2, '0')}-28` } })),
+      { kind: 'expenses', id: 'e1', record: { title: 'Оченьдлинноесловобезпробелов'.repeat(4), date: '2030-01-05', amount: 123456789.12, stageId: 'zero' } },
+      { kind: 'expenses', id: 'e2', record: { title: 'Доставка', date: '2030-04-05', amount: 100, currency: 'USD' } },
+      { kind: 'payments', id: 'p1', record: { title: 'Кран', due: '2030-05-05', amount: 1000.5 } },
+      { kind: 'rooms', id: 'r1', record: { title: 'Кухня', w: 4, h: 3 } },
+    ]);
+  });
+  for (const tab of tabs) {
+    await open(page, tab);
+    await expect(page.locator(`section#${tab}`)).toBeVisible();
+    expect(await page.evaluate(() => document.documentElement.scrollWidth - document.documentElement.clientWidth), tab).toBeLessThanOrEqual(0);
+  }
+  await open(page, 'home');
+  await page.locator('#print').click();
+  await expect(page.locator('body')).toHaveAttribute('data-printed', 'yes');
+  await page.emulateMedia({ media: 'print' });
+  for (const id of ['stages', 'budget', 'documents', 'plan']) await expect(page.locator(`section#${id}`)).toBeVisible();
+  await expect(page.locator('#tabs')).toBeHidden();
+});
