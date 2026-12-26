@@ -3,6 +3,7 @@
   'use strict';
 
   const KEY = 'rem-planner:data';
+  const V1_KEY = 'rem-planner:data-v1';
 
   // Повреждённые данные не затираются: возвращаются как есть вместе с текстом ошибки.
   function load(storage) {
@@ -22,10 +23,13 @@
   }
 
   // Бросает исключение, если запись не удалась (например, нет места).
+  // Данные первой версии при первом сохранении в новом формате остаются рядом отдельной копией.
   function save(storage, state) {
+    const old = storage().getItem(KEY);
+    if (old !== null && old.startsWith('{"version":1,') && storage().getItem(V1_KEY) === null) storage().setItem(V1_KEY, old);
     storage().setItem(KEY, JSON.stringify(state));
   }
 
   root.Rem = root.Rem || {};
-  root.Rem.storage = { KEY, load, save };
+  root.Rem.storage = { KEY, V1_KEY, load, save };
 })(globalThis);
