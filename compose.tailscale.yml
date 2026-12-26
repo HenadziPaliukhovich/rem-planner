@@ -1,0 +1,11 @@
+# Для компьютера в сети Tailscale: HTTPS даёт `tailscale serve`, открыть программу могут только ваши устройства.
+# В .env:
+#   COMPOSE_FILE=compose.yml:compose.tailscale.yml
+#   DOMAIN=имя-компьютера.ваша-сеть.ts.net
+# Затем: tailscale serve --bg --https=443 http://127.0.0.1:8080
+services:
+  app:
+    # Tailscale работает на самом компьютере; из локальной сети в обход него зайти нельзя.
+    ports:
+      - "127.0.0.1:${APP_PORT:-8080}:8080"
+  proxy: !reset null
