@@ -29,3 +29,21 @@ jobs:
       - run: npm ci
       - run: npx playwright install --with-deps chromium
       - run: npm run test:e2e
+
+  docker:
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@v6
+      - name: Собрать, запустить и сделать копию
+        env:
+          DOMAIN: localhost
+        run: |
+          docker compose up -d --build --wait
+          docker compose exec -T app node server/cli.js user add Тест
+          docker compose exec -T app node server/cli.js backup
+          curl --fail --silent --show-error --insecure --retry 10 --retry-all-errors https://localhost/healthz
+      - if: failure()
+        env:
+          DOMAIN: localhost
+        run: docker compose logs

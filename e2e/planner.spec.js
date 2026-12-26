@@ -1,6 +1,7 @@
 'use strict';
 const { test, expect } = require('@playwright/test');
 const { readFileSync } = require('node:fs');
+const { volume } = require('./volume.js');
 
 const pad = (number) => String(number).padStart(2, '0');
 function day(offset = 0) {
@@ -25,6 +26,12 @@ async function photo(page) {
 
 const save = (page, name = 'Сохранить') => page.getByRole('dialog').getByRole('button', { name, exact: true }).click();
 const open = (page, tab) => page.goto(`./#${tab}`);
+const isPhone = () => test.info().project.name === 'phone';
+// Быстрая запись доступна с любого экрана: на телефоне внизу, на компьютере вверху.
+async function quick(page, kind) {
+  await page.locator(isPhone() ? '#bar-add' : '#add').click();
+  await page.locator(`#add-quick-${kind}`).click();
+}
 const card = (page, text) => page.locator('.card', { hasText: text });
 
 async function exportFile(page) {
@@ -183,14 +190,17 @@ test('два устройства: копия, правки с обеих сто
 
   // Первый удаляет дефект и добавляет решение, второй меняет запись дневника.
   await open(page, 'defects');
-  await page.getByRole('button', { name: 'Удалить' }).click();
+  await card(page, 'Скол блока').getByRole('button', { name: 'Изменить' }).click();
+  await save(page, 'Удалить');
   await save(page, 'Удалить');
   await open(page, 'decisions');
   await page.locator('#add-decisions').click();
   await page.getByLabel('Что решили *').fill('Газобетон D500');
   await save(page);
   await second.goto(new URL('./#diary', page.url()).href);
-  await expect.poll(() => second.locator('.card .thumb img').evaluate((image) => image.naturalWidth)).toBe(1600);
+  await second.locator('.card .thumb').click();
+  await expect.poll(() => second.locator('dialog .photo').evaluate((image) => image.naturalWidth)).toBe(1600);
+  await save(second, 'Закрыть');
   await second.getByRole('button', { name: 'Изменить' }).click();
   await second.getByLabel('Погода').fill('Солнечно');
   await save(second);
@@ -273,7 +283,7 @@ test('офлайн: страница открывается без сети', as
   await expect.poll(() => page.evaluate(() => Boolean(navigator.serviceWorker.controller))).toBe(true);
   await context.setOffline(true);
   await page.reload();
-  await page.locator('#quick-expense').click();
+  await quick(page, 'expense');
   await page.getByLabel('За что *').fill('Песок');
   await page.getByLabel('Сумма *').fill('50');
   await save(page);
@@ -303,9 +313,80 @@ test('ни один раздел не шире экрана, в печати е�
     expect(await page.evaluate(() => document.documentElement.scrollWidth - document.documentElement.clientWidth), tab).toBeLessThanOrEqual(0);
   }
   await open(page, 'home');
-  await page.locator('#print').click();
+  if (isPhone()) {
+    await page.locator('#bar-more').click();
+    await page.locator('#menu-print').click();
+  } else await page.locator('#print').click();
   await expect(page.locator('body')).toHaveAttribute('data-printed', 'yes');
   await page.emulateMedia({ media: 'print' });
   for (const id of ['stages', 'budget', 'documents', 'plan']) await expect(page.locator(`section#${id}`)).toBeVisible();
   await expect(page.locator('#tabs')).toBeHidden();
+});
+
+test('первый запуск: типовой план с датами, задачами и документами', async ({ page }) => {
+  await page.locator('#start-plan').click();
+  await page.getByLabel('Название проекта').fill('Дом у леса');
+  await expect(page.getByRole('dialog')).toContainText('Ориентировочное окончание');
+  await save(page, 'Создать план');
+  await expect(page.locator('#now-stage')).toContainText('Нулевой цикл');
+  await expect(page.locator('#tile-tasks')).toContainText('0 из');
+  await open(page, 'timeline');
+  await expect(page.locator('#gantt-foundation')).toBeVisible();
+  await expect(page.locator('#gantt-basement')).toHaveCount(0);
+  await open(page, 'documents');
+  await expect(page.locator('main')).toContainText('Получено: 0 из 10');
+});
+
+test('телефон закрыл вкладку во время записи: черновик предлагается продолжить', async ({ page }) => {
+  await quick(page, 'expense');
+  await page.getByLabel('Сумма *').fill('77,5');
+  await page.getByLabel('За что *').fill('Гвозди');
+  await page.reload();
+  await page.locator('#draft-continue').click();
+  await expect(page.getByLabel('Сумма *')).toHaveValue('77,5');
+  await save(page);
+  await expect(page.locator('#tile-money')).toContainText('77,50 BYN');
+  await expect(page.locator('#draft-continue')).toHaveCount(0);
+});
+
+test('нет места: ввод не пропадает, причина видна; старая копия напоминает о себе', async ({ page }) => {
+  await page.evaluate(() => Rem.core.change(Array.from({ length: 6 }, (_, index) => ({ kind: 'tasks', id: `t${index}`, record: { title: 'Задача' } }))));
+  await expect(page.locator('#backup-warning')).toContainText('Копии ещё нет');
+  await exportFile(page);
+  await open(page, 'home');
+  await expect(page.locator('#backup-warning')).toHaveCount(0);
+  await page.evaluate(() => {
+    const original = Storage.prototype.setItem;
+    Storage.prototype.setItem = function (key, value) {
+      if (key === 'rem-planner:data') throw new DOMException('full', 'QuotaExceededError');
+      return original.call(this, key, value);
+    };
+  });
+  await quick(page, 'task');
+  await page.getByLabel('Задача *').fill('Не влезает');
+  await save(page);
+  await expect(page.getByRole('alert')).toContainText('нет места');
+  await expect(page.getByLabel('Задача *')).toHaveValue('Не влезает');
+});
+
+test('большой проект: 300 задач и 1500 расходов открываются быстро, списки идут частями', async ({ page }) => {
+  await page.evaluate((text) => localStorage.setItem('rem-planner:data', text), JSON.stringify(volume({ photos: 0 })));
+  await page.reload();
+  for (const tab of ['home', 'stages', 'timeline', 'budget', 'expenses', 'contacts', 'diary', 'log']) {
+    const time = await page.evaluate(async (hash) => {
+      const started = performance.now();
+      location.hash = hash;
+      await new Promise((resolve) => { setTimeout(resolve); });
+      await new Promise((resolve) => { requestAnimationFrame(() => setTimeout(resolve)); });
+      return performance.now() - started;
+    }, tab);
+    expect(time, tab).toBeLessThan(1500);
+  }
+  await open(page, 'expenses');
+  await expect(page.locator('.card')).toHaveCount(40);
+  await page.locator('#more-expenses').click();
+  await expect(page.locator('.card')).toHaveCount(120);
+  // Поиск находит и открывает запись, до которой ещё не долистали.
+  await page.goto('./#expenses/expenses/e3');
+  await expect(page.locator('#card-expenses-e3')).toBeFocused();
 });
