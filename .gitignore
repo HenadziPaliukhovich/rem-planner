@@ -2,3 +2,5 @@ rem-planner-*.json
 node_modules/
 test-results/
 playwright-report/
+/data/
+.env
