@@ -492,6 +492,8 @@ test('вторую версию вернуть нельзя: она не про�
   const anna = await device(browser, LAPTOP, { user: 'Анна' });
   await synced(anna);
   let removed = 0;
+  // Расхождение подставлено на устройстве: обмен с сервером убрал бы его посреди проверки.
+  await anna.route('**/api/sync', (route) => route.abort());
   await anna.route('**/api/conflicts/*', (route) => {
     removed += 1;
     return route.fulfill({ json: {} });
