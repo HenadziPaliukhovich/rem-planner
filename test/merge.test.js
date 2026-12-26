@@ -4,8 +4,8 @@ const assert = require('node:assert/strict');
 require('../js/model.js');
 require('../js/merge.js');
 
-const { emptyState, blank, parseState } = globalThis.Rem.model;
-const { merge, trimLog } = globalThis.Rem.merge;
+const { emptyState, blank, parseState, parseChanges } = globalThis.Rem.model;
+const { merge, trimLog, changesBetween } = globalThis.Rem.merge;
 
 const task = (id, updated, title) => ({ id, updated, ...blank('tasks', { title }) });
 const copy = (changes) => ({ ...emptyState(), ...changes });
@@ -62,4 +62,21 @@ test('история объединяется без повторов и не р
   assert.equal(report.added.length, 0);
   const long = trimLog(Array.from({ length: 3001 }, (_, index) => entry(`n${index}`, index)));
   assert.deepEqual([long.length, long[0].id], [3000, 'n1']);
+});
+
+test('длинные тексты истории не вытесняют данные', () => {
+  const list = Array.from({ length: 1000 }, (_, index) => ({ id: `n${index}`, updated: index, ...blank('log', { text: 'я'.repeat(1800) }) }));
+  const short = trimLog(list);
+  assert.equal(short.length, 300);
+  assert.equal(short.at(-1).id, 'n999');
+});
+
+test('обмен изменениями даёт то же, что объединение целых копий', () => {
+  const before = copy({ tasks: [task('a', 10, 'x'), task('b', 10, 'y')] });
+  const after = { ...before, tasks: [before.tasks[0], task('c', 20, 'z')], deleted: [{ kind: 'tasks', id: 'b', updated: 20 }] };
+  const changes = changesBetween(before, after);
+  assert.deepEqual(changes.map((change) => change.id || change.record.id), ['c', 'b']);
+  const other = copy({ tasks: [task('a', 30, 'своё')] });
+  assert.deepEqual(sorted(merge(merge(other, before).state, parseChanges(changes)).state), sorted(merge(merge(other, before).state, after).state));
+  assert.deepEqual(changesBetween(after, after), []);
 });

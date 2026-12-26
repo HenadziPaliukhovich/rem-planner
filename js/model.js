@@ -444,6 +444,18 @@
     });
   }
 
+  // Изменения для обмена с сервером: { kind, record } или { kind, id, updated, deleted: true }.
+  // Возвращает неполный набор данных: только пришедшие записи, готовые для объединения.
+  function parseChanges(list) {
+    if (!Array.isArray(list) || !list.every((item) => isObject(item) && KINDS.includes(item.kind))) throw new Error('Изменения: неверный формат');
+    const state = { version: VERSION, deleted: checkDeleted(list.filter((item) => item.deleted)) };
+    for (const kind of KINDS) {
+      state[kind] = checkList(kind, list.filter((item) => item.kind === kind && !item.deleted).map((item) => item.record));
+    }
+    if (['stages', 'settings'].some((kind) => state[kind].some(({ id }) => !isFixed(kind, id)))) throw new Error('Изменения: неизвестная запись');
+    return state;
+  }
+
   // Проверяет весь набор данных и возвращает чистую копию либо бросает ошибку.
   function parseState(text) {
     let data;
@@ -494,7 +506,7 @@
   root.Rem = root.Rem || {};
   root.Rem.model = {
     VERSION, STAGES, HIDDEN_WORKS, CURRENCIES, FIELDS, KINDS, KIND_TITLES, FILE_TYPES, MAX_FILES, MARKS, LAYERS, LISTS, CATEGORIES,
-    maxLength, blank, emptyState, isId, isFixed, withFixed, parseMoney, parseNumber, checkFields, checkRecord, parseState,
+    maxLength, blank, emptyState, isId, isFixed, withFixed, parseMoney, parseNumber, checkFields, checkRecord, parseState, parseChanges,
     stageTitle, optionsOf, optionTitle, titleOf,
   };
 })(globalThis);
