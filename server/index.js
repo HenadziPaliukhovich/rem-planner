@@ -36,7 +36,14 @@ function daily() {
 const timer = setInterval(daily, 3600000);
 
 // Отметка «сервер работает»: по ней восстановление из копии понимает, что базу трогать нельзя.
-const alive = () => writeFileSync(lockPath(DATA_DIR), String(process.pid));
+// Кончилось место на диске — не повод останавливать сервер: читать записи можно и дальше.
+const alive = () => {
+  try {
+    writeFileSync(lockPath(DATA_DIR), String(process.pid));
+  } catch (error) {
+    log({ level: 'error', event: 'lock-failed', message: error.message });
+  }
+};
 const heartbeat = setInterval(alive, 10000);
 alive();
 

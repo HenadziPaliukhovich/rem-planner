@@ -3,6 +3,7 @@ const test = require('node:test');
 const assert = require('node:assert/strict');
 const fs = require('node:fs');
 const http = require('node:http');
+const { spawn } = require('node:child_process');
 const { join } = require('node:path');
 const { tmpdir } = require('node:os');
 const { openStore } = require('../server/store.js');
@@ -354,4 +355,97 @@ test('выгрузка с сервера открывается самой пр�
   const text = fs.readFileSync(file, 'utf8');
   assert.equal(parseState(text).tasks[0].title, 'Выгрузка');
   assert.equal(JSON.parse(text).files.p, `data:image/jpeg;base64,${Buffer.from('фото').toString('base64')}`);
+});
+
+test('одно время, разное содержание: оба устройства получают одну и ту же версию', async (t) => {
+  // Так бывает у данных первого формата: у всех перенесённых записей одно и то же время.
+  const { signIn, sync, store } = await start(t);
+  const cookie = await signIn();
+  await sync(cookie, [task('a', 1, 'Я — с компьютера')]);
+  const phone = await sync(cookie, [{ ...task('a', 1, 'А — с телефона'), base: null }]);
+  assert.equal(store.state().tasks[0].title, 'Я — с компьютера');
+  assert.deepEqual(phone.data.changes.map(({ record }) => record.title), ['Я — с компьютера']);
+  // Одинаковое обратно не отправляется.
+  assert.deepEqual((await sync(cookie, [task('a', 1, 'Я — с компьютера')])).data.changes, []);
+});
+
+test('фото проигравшей версии сервер просит и хранит, пока версию можно вернуть', async (t) => {
+  const { signIn, sync, call, store } = await start(t);
+  const cookie = await signIn();
+  const files = [{ id: 'lost-photo', name: 'p.jpg', type: 'image/jpeg' }];
+  await sync(cookie, [task('a', 10, 'Общая')]);
+  await sync(cookie, [{ ...task('a', 30, 'Позже'), base: 10 }]);
+  const { data } = await sync(cookie, [{ ...task('a', 20, 'Раньше, с фото', { files }), base: 10 }]);
+  assert.equal(data.conflicts.length, 1);
+  assert.deepEqual(data.wanted, ['lost-photo']);
+  await call('PUT', '/api/files/lost-photo', { cookie, body: Buffer.from('фото'), headers: { 'content-type': 'image/jpeg' } });
+  const clean = () => [0, 2000, 4000].forEach((later) => store.cleanFiles(1000, Date.now() + later));
+  clean();
+  assert.ok(store.file('lost-photo'));
+  await call('DELETE', `/api/conflicts/${data.conflicts[0].id}`, { cookie });
+  clean();
+  assert.equal(store.file('lost-photo'), undefined);
+});
+
+test('сервер просит все недостающие фото: чужие не заслоняют свои', async (t) => {
+  const { signIn, sync } = await start(t);
+  const files = (from, count) => Array.from({ length: count }, (_, index) => ({ id: `f${from + index}`, name: 'p.jpg', type: 'image/jpeg' }));
+  const { data } = await sync(await signIn(), Array.from({ length: 10 }, (_, index) => task(`t${index}`, 10, 'x', { files: files(index * 30, 30) })));
+  assert.equal(data.wanted.length, 300);
+});
+
+test('восстановление: фото новее копии остаётся доступным, закрытый сеанс и старый пароль не возвращаются', async (t) => {
+  const one = await start(t);
+  const backupDir = join(one.dir, 'backups');
+  const [lostPhone, laptop] = [await one.signIn(), await one.signIn()];
+  await one.sync(laptop, [task('a', 10, 'До копии')]);
+  const { name } = backup(one.store, backupDir);
+  const later = [task('b', 20, 'После копии', { files: [{ id: 'p', name: 'p.pdf', type: 'application/pdf' }] })];
+  await one.sync(laptop, later);
+  await one.call('PUT', '/api/files/p', { cookie: laptop, body: Buffer.from('смета'), headers: { 'content-type': 'application/pdf' } });
+  await one.call('POST', '/api/password', { cookie: laptop, body: { current: PASSWORD, next: 'novyi-parol-1' } });
+  await one.stop();
+  restore(one.dir, backupDir, name);
+
+  const two = await start(t, { dir: one.dir });
+  assert.equal((await two.sync(lostPhone)).status, 401);
+  assert.equal((await two.login()).status, 401);
+  // Файл уже лежит на сервере, хотя в копии базы о нём не было ни слова.
+  const { status, data } = await two.sync(laptop, later);
+  assert.deepEqual([status, data.wanted], [200, []]);
+  const { response } = await two.call('GET', '/api/files/p', { cookie: laptop });
+  assert.equal(response.headers.get('content-type'), 'application/pdf');
+  assert.equal(await response.text(), 'смета');
+});
+
+test('правка поверх записи, которую сервер забыл после восстановления, расхождением не считается', async (t) => {
+  const { signIn, sync } = await start(t);
+  const cookie = await signIn();
+  await sync(cookie, [task('a', 10, 'Из копии')]);
+  assert.equal((await sync(cookie, [{ ...task('a', 30, 'Дальше'), base: 20 }])).data.conflicts.length, 0);
+});
+
+test('неудачная копия не оставляет обрывков', async (t) => {
+  const { store, dir } = await start(t);
+  const backupDir = join(dir, 'backups');
+  store.db.prepare("INSERT INTO records VALUES ('tasks', 'bad', 1, '{', 1)").run();
+  assert.throws(() => backup(store, backupDir));
+  assert.deepEqual(fs.readdirSync(backupDir).filter((name) => name.startsWith('rem-planner')), []);
+});
+
+test('отметку о работе записать нельзя (нет места) — сервер всё равно работает', async (t) => {
+  const dir = folder(t);
+  fs.mkdirSync(lockPath(dir));
+  const child = spawn(process.execPath, ['--disable-warning=ExperimentalWarning', join(__dirname, '../server/index.js')], { env: { ...process.env, DATA_DIR: dir, PORT: '0' }, stdio: ['ignore', 'pipe', 'ignore'] });
+  t.after(() => child.kill('SIGKILL'));
+  let output = '';
+  await new Promise((resolve) => {
+    child.stdout.on('data', (part) => {
+      output += part;
+      if (output.includes('"start"')) resolve();
+    });
+    child.on('exit', resolve);
+  });
+  assert.match(output, /"event":"lock-failed"/);
+  assert.match(output, /"event":"start"/);
 });

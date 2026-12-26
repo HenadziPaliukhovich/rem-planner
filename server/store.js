@@ -70,13 +70,15 @@ function openStore(dir) {
   fs.mkdirSync(join(dir, 'files'), { recursive: true, mode: 0o700 });
   const db = openDatabase(join(dir, 'rem-planner.db'));
   const filePath = (id) => join(dir, 'files', id);
+  // Сначала записи, потом папка: файл, который работающий сервер добавит между ними, не сочтём пропавшим.
+  const known = db.prepare('SELECT id FROM files').all();
   const onDisk = new Set(fs.readdirSync(join(dir, 'files')));
   // Недокачанные файлы остаются только после аварийной остановки. Свежие может дописывать работающий сервер.
   for (const name of onDisk) {
     if (name.endsWith('.part') && fs.statSync(filePath(name), { throwIfNoEntry: false })?.mtimeMs < Date.now() - 3600000) fs.rmSync(filePath(name), { force: true });
   }
   // Запись о файле без самого файла убираем: устройства пришлют его ещё раз.
-  for (const { id } of db.prepare('SELECT id FROM files').all()) if (!onDisk.has(id)) db.prepare('DELETE FROM files WHERE id = ?').run(id);
+  for (const { id } of known) if (!onDisk.has(id)) db.prepare('DELETE FROM files WHERE id = ?').run(id);
 
   const sql = {
     put: db.prepare(`INSERT INTO records (kind, id, updated, body, rev) VALUES (?, ?, ?, ?, ?)
@@ -86,6 +88,7 @@ function openStore(dir) {
     conflict: db.prepare('INSERT INTO conflicts (at, by, kind, record, lost, kept) VALUES (?, ?, ?, ?, ?, ?)'),
     sameConflict: db.prepare('SELECT 1 FROM conflicts WHERE kind = ? AND record = ? AND lost = ?'),
     conflicts: db.prepare('SELECT * FROM conflicts ORDER BY id DESC LIMIT 50'),
+    lost: db.prepare('SELECT lost FROM conflicts'),
     file: db.prepare('SELECT * FROM files WHERE id = ?'),
   };
 
@@ -122,7 +125,8 @@ function openStore(dir) {
       const mine = deleted ? null : record;
       const time = deleted ? updated : record.updated;
       const server = current(kind, id);
-      if (!server || server.updated === base || server.updated === time) return [];
+      // Более старая, чем основа, бывает только после восстановления из копии: устройство её уже видело.
+      if (!server || server.updated <= base || server.updated === time) return [];
       const kept = next[kind].find((item) => item.id === id) || null;
       const iWon = kept ? kept.updated === time && !deleted : Boolean(deleted);
       const lost = iWon ? server.record : mine;
@@ -179,23 +183,44 @@ function openStore(dir) {
       // Только что присланное и принятое без изменений обратно не отправляем.
       changes: rows.filter((row) => {
         const sent = own.get(`${row.kind}/${row.id}`);
-        return !sent || (sent.deleted ? sent.updated : sent.record.updated) !== row.updated || Boolean(sent.deleted) !== (row.body === null);
+        if (!sent || Boolean(sent.deleted) !== (row.body === null)) return true;
+        // Время может совпасть у разных версий (у данных первого формата оно одно на всех), поэтому сверяем и содержание.
+        return sent.deleted ? sent.updated !== row.updated : JSON.stringify(sent.record) !== row.body;
       }).map((row) => (row.body === null ? { kind: row.kind, id: row.id, updated: row.updated, deleted: true }
         : { kind: row.kind, record: JSON.parse(row.body) })),
-      wanted: [...filesOf(state)].filter((id) => !stored.has(id)).slice(0, 200),
+      wanted: more ? [] : missingFiles(),
       conflicts: sql.conflicts.all().map(({ lost, kept, ...row }) => ({ ...row, lost: JSON.parse(lost), kept: kept && JSON.parse(kept) })),
     };
   }
 
-  function addFile({ id, type, size, part }) {
-    fs.renameSync(part, filePath(id));
+  function register(id, type, size) {
     db.prepare('INSERT INTO files (id, type, size, added) VALUES (?, ?, ?, ?) ON CONFLICT (id) DO NOTHING').run(id, type, size, Date.now());
     stored.add(id);
   }
 
+  function addFile({ id, type, size, part }) {
+    fs.renameSync(part, filePath(id));
+    register(id, type, size);
+  }
+
+  // Файлы проигравших версий: версию можно вернуть, значит, и фото должно найтись.
+  const lostFiles = () => sql.lost.all().flatMap(({ lost }) => JSON.parse(lost).files || []);
+
+  // Каких файлов не хватает. Лежащий в папке, но не записанный в базу (база восстановлена из копии, а файл новее) сразу берём на учёт.
+  function missingFiles() {
+    const missing = new Set();
+    for (const { id, type } of [...KINDS.flatMap((kind) => state[kind].flatMap((record) => record.files || [])), ...lostFiles()]) {
+      if (stored.has(id) || missing.has(id)) continue;
+      const size = fs.statSync(filePath(id), { throwIfNoEntry: false })?.size;
+      if (size) register(id, type, size);
+      else missing.add(id);
+    }
+    return [...missing];
+  }
+
   // Файл без ссылок хранится, пока жива самая старая резервная копия, в которой он мог понадобиться.
   function cleanFiles(keepMs, now = Date.now()) {
-    const used = filesOf(state);
+    const used = new Set([...filesOf(state), ...lostFiles().map(({ id }) => id)]);
     for (const { id, unused } of db.prepare('SELECT id, unused FROM files').all()) {
       if (used.has(id)) {
         if (unused !== null) db.prepare('UPDATE files SET unused = NULL WHERE id = ?').run(id);

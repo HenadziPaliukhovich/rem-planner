@@ -62,10 +62,18 @@ function backup(store, backupDir, now = Date.now()) {
   for (let index = 1; fs.existsSync(join(backupDir, name)); index += 1) name = `${base}-${index}.db`;
   const part = join(backupDir, `${name}.part`);
   fs.rmSync(part, { force: true });
-  store.db.prepare('VACUUM INTO ?').run(part);
-  const records = verify(part);
-  const files = copyFiles(join(store.dir, 'files'), join(backupDir, 'files'));
-  fs.renameSync(part, join(backupDir, name));
+  let records;
+  let files;
+  try {
+    store.db.prepare('VACUUM INTO ?').run(part);
+    records = verify(part);
+    files = copyFiles(join(store.dir, 'files'), join(backupDir, 'files'));
+    fs.renameSync(part, join(backupDir, name));
+  } catch (error) {
+    // Попытка повторится через час: при нехватке места обрывки копились бы.
+    fs.rmSync(part, { force: true });
+    throw error;
+  }
   rotate(backupDir);
   // Из копии убираем файлы, которых давно нет в самом проекте.
   const alive = new Set(fs.readdirSync(join(store.dir, 'files')));
@@ -76,8 +84,27 @@ function backup(store, backupDir, now = Date.now()) {
   return { name, records, files };
 }
 
+const insert = (db, table, row) => db.prepare(`INSERT INTO ${table} (${Object.keys(row).join(', ')}) VALUES (${Object.keys(row).map(() => '?').join(', ')})`).run(...Object.values(row));
+
+// Дописывает журнал прежней базы в неё саму (иначе последние изменения останутся в файле -wal) и забирает учётные записи.
+// Пусто, если базу не прочитать или учётных записей в ней нет.
+function closeOld(path) {
+  let old;
+  try {
+    old = new DatabaseSync(path);
+    old.exec('PRAGMA wal_checkpoint(TRUNCATE)');
+    const users = old.prepare('SELECT * FROM users').all();
+    return users.length ? [['users', users], ['sessions', old.prepare('SELECT * FROM sessions').all()]] : [];
+  } catch {
+    return [];
+  } finally {
+    old?.close();
+  }
+}
+
 // Возвращает копию на место; сервер в это время должен быть остановлен. Нынешняя база остаётся рядом.
 // Новая метка epoch заставляет устройства заново сверить всё, что у них есть, поэтому правки после копии не теряются.
+// Учётные записи остаются нынешними: сменённый пароль и закрытый сеанс потерянного телефона из копии не возвращаются.
 // rollback — вернуть именно состояние копии: её записи становятся самыми поздними и перекрывают правки и удаления на устройствах.
 function restore(dir, backupDir, name, { rollback = false, now = Date.now() } = {}) {
   if (isRunning(dir)) throw new Error('Сервер работает: сначала остановите его (после аварийной остановки подождите полминуты).');
@@ -89,9 +116,14 @@ function restore(dir, backupDir, name, { rollback = false, now = Date.now() } = 
   const fresh = `${target}.restore`;
   for (const end of ['', '-wal', '-shm']) fs.rmSync(fresh + end, { force: true });
   fs.copyFileSync(source, fresh);
+  const accounts = fs.existsSync(target) ? closeOld(target) : [];
   const db = openDatabase(fresh);
   transaction(db, () => {
     db.prepare("UPDATE meta SET value = ? WHERE key = 'epoch'").run(randomUUID());
+    if (accounts.length) {
+      db.exec('DELETE FROM sessions; DELETE FROM users');
+      for (const [table, rows] of accounts) for (const row of rows) insert(db, table, row);
+    }
     if (!rollback) return;
     for (const { kind, id, body } of db.prepare("SELECT kind, id, body FROM records WHERE body IS NOT NULL AND kind <> 'log'").all()) {
       db.prepare('UPDATE records SET updated = ?, body = ? WHERE kind = ? AND id = ?').run(now, JSON.stringify({ ...JSON.parse(body), updated: now }), kind, id);
@@ -102,14 +134,6 @@ function restore(dir, backupDir, name, { rollback = false, now = Date.now() } = 
   let previous = '';
   if (fs.existsSync(target)) {
     previous = `${target}.before-${new Date(now).toISOString().slice(0, 19).replaceAll(':', '')}`;
-    // Сначала дописать журнал в саму базу, иначе последние изменения останутся в файле -wal.
-    try {
-      const old = new DatabaseSync(target);
-      old.exec('PRAGMA wal_checkpoint(TRUNCATE)');
-      old.close();
-    } catch {
-      // База повреждена — сохраняем как есть.
-    }
     fs.renameSync(target, previous);
     for (const end of ['-wal', '-shm']) if (fs.existsSync(target + end)) fs.renameSync(target + end, previous + end);
   }
