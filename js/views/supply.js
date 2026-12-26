@@ -8,7 +8,7 @@
   const { csv } = root.Rem.exporter;
   const core = root.Rem.core;
   const { app, today, showDate, showMoney, showNumber, showSums, stageTitle, optionTitle, refTitle,
-    empty, fact, card, cards, row, addButton, editButton, deleteButton, statusSelect } = core;
+    empty, fact, card, cards, row, addButton, editButton, statusSelect } = core;
 
   // --- Материалы ---
 
@@ -42,11 +42,12 @@
   function renderMaterials() {
     const all = app.state.materials;
     const add = addButton('materials', 'Добавить материал', 'Новый материал');
-    if (!all.length) return [row(add), empty('Материалов пока нет. Количество поможет посчитать раздел «Расчёты».')];
+    if (!all.length) return [core.blankState('supply', 'Материалов пока нет', 'Что купить, сколько, к какому дню и у кого. Количество поможет посчитать раздел «Расчёты».', add,
+      button('Открыть расчёты', () => core.go('calc'), { id: 'open-calc' }))];
     const list = core.filtered('materials', all).sort(core.byDate('due'));
     const need = list.map((item) => ({ amount: calc.materialNeed(item).amount, currency: item.currency }));
     return [
-      row(add, button('Таблица для Excel (.csv)', () => materialsCsv(list), { id: 'export-materials' })),
+      row(add, button('Excel (.csv)', () => materialsCsv(list), { id: 'export-materials' })),
       core.filterBar('materials', [['status', 'Статус', optionsOf('materials', 'status')], core.stageFilter]),
       el('p', {}, `Позиций: ${list.length}. Докупить на ${showSums(calc.sumByCurrency(need, CURRENCIES))}.`),
       cards(list.map((item) => {
@@ -67,7 +68,7 @@
           fact('Заметка', item.note),
           core.link(item.link, 'Открыть товар'),
         ], [statusSelect('materials', item), button('Купить', () => buy(item), { id: `buy-${item.id}`, class: more ? 'primary' : '' }),
-          editButton('materials', item, 'Изменить материал'), deleteButton('materials', item)],
+          editButton('materials', item, 'Изменить материал')],
         over || rest < 0 || (['need', 'ordered', 'transit'].includes(item.status) && item.due && item.due < today()) ? 'overdue' : item.status === 'used' ? 'done' : '');
       })),
     ];
@@ -143,7 +144,7 @@
   function renderContacts() {
     const { state } = app;
     const add = addButton('contacts', 'Добавить контакт', 'Новый контакт');
-    if (!state.contacts.length) return [row(add), empty('Контактов пока нет: бригады, поставщики, карьеры, аренда техники, ведомства.')];
+    if (!state.contacts.length) return [core.blankState('people', 'Контактов пока нет', 'Бригады, поставщики, карьеры, аренда техники, ведомства — с телефоном, оценкой и историей оплат.', add)];
     // Ближайшие первыми; без расстояния — в конце, по алфавиту.
     const list = core.filtered('contacts', state.contacts)
       .sort((a, b) => (a.distance || Infinity) - (b.distance || Infinity) || a.title.localeCompare(b.title, 'ru'));
@@ -153,21 +154,20 @@
         const orders = state.orders.filter((order) => order.contactId === item.id);
         const paid = calc.sumByCurrency(state.expenses.filter((expense) => expense.contactId === item.id), CURRENCIES);
         return card('contacts', item, [
-          fact('Тип', optionTitle('contacts', 'type', item.type)),
           fact('Специальность или товар', item.specialty),
           item.phone ? fact('Телефон', core.phone(item.phone)) : null,
           fact('Адрес', item.address),
           fact('Расстояние', item.distance ? `${showNumber(item.distance)} км` : ''),
           fact('Доставка', item.delivery),
           fact('Моя оценка', item.rating && `${item.rating} из 5`),
-          fact('Статус', optionTitle('contacts', 'status', item.status)),
           fact('Заплачено', paid.length ? showSums(paid) : ''),
           orders.length ? el('div', { class: 'fact' }, el('b', {}, 'Наряды:'), el('ul', {}, ...orders.map((order) => el('li', {},
             button(order.title, () => core.go('orders', 'orders', order.id), { class: 'link', id: `contact-order-${order.id}` }),
             ` — ${optionTitle('orders', 'status', order.status).toLowerCase()}`)))) : null,
           fact('Заметка', item.note),
           core.link(item.link, 'Сайт'),
-        ], [editButton('contacts', item, 'Изменить контакт'), deleteButton('contacts', item)]);
+        ], [editButton('contacts', item, 'Изменить контакт')], '', { badges: [core.badge(optionTitle('contacts', 'type', item.type)),
+          item.status === 'active' ? core.badge('Работаем', 'good') : core.badge(optionTitle('contacts', 'status', item.status))] });
       }))];
   }
 
@@ -205,7 +205,7 @@
     });
     const list = core.filtered('orders', state.orders).sort(core.byDate('due'));
     return [row(addButton('orders', 'Добавить наряд', 'Новый наряд'), template),
-      state.orders.length ? core.filterBar('orders', [['status', 'Статус', optionsOf('orders', 'status')], core.stageFilter]) : empty('Нарядов пока нет. Сначала добавьте исполнителя в «Контакты».'),
+      state.orders.length ? core.filterBar('orders', [['status', 'Статус', optionsOf('orders', 'status')], core.stageFilter]) : core.blankState('people', 'Нарядов пока нет', 'Наряд — что сделать, сколько стоит и к какому сроку. Сначала добавьте исполнителя в «Контакты».'),
       cards(list.map((order) => {
         const money = calc.orderMoney(order, state);
         const cur = order.currency;
@@ -215,7 +215,6 @@
           fact('Этап', stageTitle(order.stageId)),
           fact('Состав', order.scope),
           fact('Объём', order.qty ? `${showNumber(order.qty)} ${order.unit} × ${showMoney(order.rate)} ${cur}` : ''),
-          fact('Стоимость', `${showMoney(money.total)} ${cur}`),
           fact('Оплачено', `${showMoney(money.paid)} ${cur}`),
           money.other.length ? el('p', { class: 'fact over' }, `Не пересчитано без курса: ${showSums(calc.sumByCurrency(money.other, CURRENCIES))}`) : null,
           money.rest < 0 ? el('p', { class: 'fact over' }, `Переплата: ${showMoney(-money.rest)} ${cur}`) : fact('Осталось оплатить', `${showMoney(money.rest)} ${cur}`),
@@ -229,8 +228,8 @@
           }), { id: `pay-order-${order.id}` }),
           button('Наряд', () => printOrder(order, false), { id: `print-order-${order.id}`, 'aria-label': `Печать наряда: ${order.title}` }),
           button('Акт', () => printOrder(order, true), { id: `act-order-${order.id}`, 'aria-label': `Печать акта приёмки: ${order.title}` }),
-          editButton('orders', order, 'Изменить наряд'), deleteButton('orders', order)],
-        late ? 'overdue' : order.status === 'accepted' ? 'done' : '');
+          editButton('orders', order, 'Изменить наряд')],
+        late ? 'overdue' : order.status === 'accepted' ? 'done' : '', { value: `${showMoney(money.total)} ${cur}` });
       }))];
   }
 

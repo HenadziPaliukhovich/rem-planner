@@ -15,8 +15,10 @@ module.exports = defineConfig({
     launchOptions: { executablePath: process.env.CHROMIUM_PATH || undefined },
   },
   projects: [
-    { name: 'desktop', use: { viewport: { width: 1280, height: 800 } } },
-    { name: 'phone', use: { viewport: { width: 375, height: 720 }, hasTouch: true, isMobile: true } },
+    { name: 'desktop', testIgnore: 'sync.spec.js', use: { viewport: { width: 1280, height: 800 } } },
+    // Компьютер и телефон со своим сервером: размеры экранов заданы в самих тестах.
+    { name: 'sync', testMatch: 'sync.spec.js' },
+    { name: 'phone', testIgnore: 'sync.spec.js', use: { viewport: { width: 375, height: 720 }, hasTouch: true, isMobile: true } },
   ],
   webServer: { command: `python3 -m http.server ${PORT}`, port: PORT, stderr: 'ignore' },
 });

@@ -1,0 +1,9 @@
+*
+!package.json
+!index.html
+!manifest.webmanifest
+!sw.js
+!css
+!js
+!icons
+!server

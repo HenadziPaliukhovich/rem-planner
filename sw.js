@@ -1,7 +1,10 @@
-// Офлайн-копия страницы. Сначала сеть, поэтому обновления видны сразу;
-// если сети нет или она отвечает дольше четырёх секунд — кэш.
+// Офлайн-копия страницы. Сама страница — сначала из сети, поэтому обновления видны сразу;
+// если сети нет или она отвечает дольше четырёх секунд — из кэша.
+// Скрипты и стили — сразу из кэша: версия в их адресе не даёт новой странице получить старый скрипт.
+// Версия та же, что в package.json и index.html (это проверяет тест).
+const VERSION = '2.0.0';
 const PREFIX = 'rem-planner-';
-const CACHE = `${PREFIX}v2`;
+const CACHE = `${PREFIX}${VERSION}`;
 const ASSETS = [
   './',
   'index.html',
@@ -10,6 +13,7 @@ const ASSETS = [
   'icons/icon-192.png',
   'icons/icon-512.png',
   'css/style.css',
+  'js/theme.js',
   'js/model.js',
   'js/merge.js',
   'js/seeds.js',
@@ -19,6 +23,7 @@ const ASSETS = [
   'js/files.js',
   'js/ui.js',
   'js/core.js',
+  'js/sync.js',
   'js/views/home.js',
   'js/views/work.js',
   'js/views/money.js',
@@ -29,7 +34,7 @@ const ASSETS = [
   'js/app.js',
 ];
 const TIMEOUT_MS = 4000;
-const URLS = ASSETS.map((path) => new URL(path, self.location).href);
+const URLS = ASSETS.map((path) => new URL(/^(js|css)\//.test(path) ? `${path}?v=${VERSION}` : path, self.location).href);
 
 self.addEventListener('install', (event) => {
   self.skipWaiting();
@@ -46,8 +51,10 @@ self.addEventListener('activate', (event) => {
     .then(() => self.clients.claim()));
 });
 
-async function networkFirst(event) {
+async function respond(event) {
   const cache = await caches.open(CACHE);
+  const saved = event.request.url.includes('?v=') && await cache.match(event.request);
+  if (saved) return saved;
   const network = fetch(event.request).then(async (response) => {
     if (response.ok) await cache.put(event.request, response.clone());
     return response;
@@ -61,6 +68,6 @@ async function networkFirst(event) {
 
 self.addEventListener('fetch', (event) => {
   if (event.request.method === 'GET' && URLS.includes(event.request.url)) {
-    event.respondWith(networkFirst(event));
+    event.respondWith(respond(event));
   }
 });

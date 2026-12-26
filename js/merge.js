@@ -4,6 +4,8 @@
   'use strict';
 
   const MAX_LOG = 3000;
+  // Место в localStorage ограничено примерно пятью миллионами знаков: история не должна вытеснить сами данные.
+  const MAX_LOG_TEXT = 600000;
 
   // При равном времени выбор должен быть одинаковым на обоих устройствах.
   function isNewer(a, b) {
@@ -11,9 +13,43 @@
     return JSON.stringify(a) > JSON.stringify(b);
   }
 
+  // Остаются последние записи, пока их не слишком много и по числу, и по объёму.
   function trimLog(log) {
-    return [...log].sort((a, b) => a.updated - b.updated || (a.id < b.id ? -1 : 1)).slice(-MAX_LOG);
+    const list = [...log].sort((a, b) => a.updated - b.updated || (a.id < b.id ? -1 : 1)).slice(-MAX_LOG);
+    let size = 0;
+    let first = list.length;
+    while (first > 0) {
+      const { title, text, reason } = list[first - 1];
+      size += 200 + title.length + text.length + reason.length;
+      if (size > MAX_LOG_TEXT) break;
+      first -= 1;
+    }
+    return list.slice(first);
   }
+
+  // Чем второй набор отличается от первого. Нетронутые записи — те же самые объекты, поэтому сравнение быстрое.
+  // Записи без изменений по времени и содержанию пропускаются.
+  function changesBetween(before, after) {
+    const result = [];
+    for (const kind of root.Rem.model.KINDS) {
+      if (before[kind] === after[kind]) continue;
+      const old = new Map(before[kind].map((record) => [record.id, record]));
+      for (const record of after[kind]) {
+        const was = old.get(record.id);
+        if (was === record || (was && was.updated === record.updated && JSON.stringify(was) === JSON.stringify(record))) continue;
+        if (record.updated > 0) result.push({ kind, record });
+      }
+    }
+    if (before.deleted !== after.deleted) {
+      const old = new Map(before.deleted.map((mark) => [`${mark.kind}/${mark.id}`, mark.updated]));
+      for (const mark of after.deleted) {
+        if (old.get(`${mark.kind}/${mark.id}`) !== mark.updated) result.push({ ...mark, deleted: true });
+      }
+    }
+    return result;
+  }
+
+  const keyOf = (change) => `${change.kind}/${change.deleted ? change.id : change.record.id}`;
 
   // report: списки { kind, title } — что изменится в local.
   function merge(local, remote) {
@@ -55,5 +91,5 @@
   }
 
   root.Rem = root.Rem || {};
-  root.Rem.merge = { merge, trimLog };
+  root.Rem.merge = { merge, trimLog, isNewer, changesBetween, keyOf };
 })(globalThis);

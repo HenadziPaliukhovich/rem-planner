@@ -2,52 +2,58 @@
 <html lang="ru">
 <head>
   <meta charset="utf-8">
-  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
   <title>Rem-Planner — планировщик строительства дома</title>
   <meta name="description" content="Офлайн-планировщик строительства частного дома">
-  <meta name="theme-color" content="#a3421f">
+  <meta name="theme-color" content="#ffffff">
+  <meta name="rem-server" content="">
   <link rel="manifest" href="manifest.webmanifest">
   <link rel="icon" href="icons/icon.svg" type="image/svg+xml">
   <link rel="apple-touch-icon" href="icons/icon-192.png">
-  <link rel="stylesheet" href="css/style.css">
+  <link rel="stylesheet" href="css/style.css?v=2.0.0">
+  <script src="js/theme.js?v=2.0.0"></script>
 </head>
 <body>
   <a href="#main" class="skip" id="skip">К содержимому</a>
   <header>
-    <h1>Rem-Planner</h1>
+    <h1><a href="#home">Rem-Planner</a></h1>
     <p id="print-title" class="print-only"></p>
     <form id="search-form" role="search">
-      <input type="search" id="search" placeholder="Поиск по проекту" aria-label="Поиск по проекту" autocomplete="off">
+      <input type="search" id="search" placeholder="Поиск по проекту" aria-label="Поиск по проекту" autocomplete="off" enterkeyhint="search">
     </form>
-    <div class="actions">
-      <button type="button" id="export">Экспорт</button>
-      <button type="button" id="import">Импорт</button>
-      <button type="button" id="print">Печать</button>
-      <input type="file" id="import-file" accept=".json,application/json" aria-label="Файл для импорта" hidden>
-    </div>
+    <div id="sync-status"></div>
+    <div id="top-add"></div>
   </header>
-  <nav id="tabs" aria-label="Разделы"></nav>
-  <nav id="subtabs" aria-label="Подразделы"></nav>
+  <div id="side">
+    <nav id="tabs" aria-label="Разделы"></nav>
+    <div id="side-actions"></div>
+  </div>
+  <div id="page">
+    <nav id="subtabs" aria-label="Подразделы"></nav>
+    <main id="main" tabindex="-1"></main>
+  </div>
+  <nav id="bar" aria-label="Быстрое меню"></nav>
   <p id="notice" role="status"></p>
-  <main id="main" tabindex="-1"></main>
+  <input type="file" id="import-file" accept=".json,application/json" aria-label="Файл для импорта" hidden>
   <article id="sheet"></article>
   <noscript>Для работы планировщика нужен JavaScript.</noscript>
-  <script src="js/model.js"></script>
-  <script src="js/merge.js"></script>
-  <script src="js/seeds.js"></script>
-  <script src="js/calc.js"></script>
-  <script src="js/export.js"></script>
-  <script src="js/storage.js"></script>
-  <script src="js/files.js"></script>
-  <script src="js/ui.js"></script>
-  <script src="js/core.js"></script>
-  <script src="js/views/home.js"></script>
-  <script src="js/views/work.js"></script>
-  <script src="js/views/money.js"></script>
-  <script src="js/views/supply.js"></script>
-  <script src="js/views/control.js"></script>
-  <script src="js/views/house.js"></script>
-  <script src="js/views/data.js"></script>
-  <script src="js/app.js"></script>
+  <script src="js/model.js?v=2.0.0"></script>
+  <script src="js/merge.js?v=2.0.0"></script>
+  <script src="js/seeds.js?v=2.0.0"></script>
+  <script src="js/calc.js?v=2.0.0"></script>
+  <script src="js/export.js?v=2.0.0"></script>
+  <script src="js/storage.js?v=2.0.0"></script>
+  <script src="js/files.js?v=2.0.0"></script>
+  <script src="js/ui.js?v=2.0.0"></script>
+  <script src="js/core.js?v=2.0.0"></script>
+  <script src="js/sync.js?v=2.0.0"></script>
+  <script src="js/views/home.js?v=2.0.0"></script>
+  <script src="js/views/work.js?v=2.0.0"></script>
+  <script src="js/views/money.js?v=2.0.0"></script>
+  <script src="js/views/supply.js?v=2.0.0"></script>
+  <script src="js/views/control.js?v=2.0.0"></script>
+  <script src="js/views/house.js?v=2.0.0"></script>
+  <script src="js/views/data.js?v=2.0.0"></script>
+  <script src="js/app.js?v=2.0.0"></script>
 </body>
 </html>

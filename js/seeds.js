@@ -59,6 +59,49 @@
     { title: 'Зима', months: [11, 12, 1, 2, 3], label: 'ноябрь–март', text: 'консервация или внутренние работы', stages: ['finish'] },
   ];
 
+  // Типовой план дома из блоков в один-два этажа: сколько дней занимает этап и из каких задач состоит.
+  // Задача: [название, на какой день от начала этапа готова]. Задачи одного этапа идут друг за другом.
+  const PLAN = [
+    ['zero', 21, [['Сделать геологию участка', 5], ['Вынести оси дома в натуру', 8], ['Подвести временное электричество и воду', 12], ['Снять плодородный слой, спланировать площадку', 15], ['Выкопать траншеи или котлован', 21]]],
+    ['foundation', 42, [['Подготовить песчано-щебёночное основание', 5], ['Проложить гильзы под коммуникации', 7], ['Собрать опалубку', 12], ['Связать арматуру и снять фото', 17], ['Залить бетон', 19], ['Выдержать бетон до нагрузки', 35], ['Сделать гидроизоляцию фундамента', 42]]],
+    ['basement', 21, [['Возвести стены цоколя', 10], ['Гидроизолировать и утеплить цоколь', 16], ['Сделать обратную засыпку', 21]]],
+    ['frame', 70, [['Выложить первый ряд по уровню', 5], ['Кладка стен первого этажа', 22], ['Установить перемычки', 25], ['Залить армопояс', 32], ['Смонтировать перекрытие', 40], ['Кладка стен верхнего этажа или фронтонов', 60], ['Вывести дымоход и вентканалы', 70]]],
+    ['roof', 35, [['Закрепить мауэрлат', 4], ['Собрать стропильную систему', 15], ['Плёнка, контробрешётка, обрешётка', 20], ['Смонтировать покрытие и примыкания', 30], ['Установить водостоки', 35]]],
+    ['engineering', 56, [['Установить окна и входную дверь', 10], ['Ввести в дом воду и канализацию', 18], ['Развести электрику', 32], ['Развести воду и канализацию по дому', 42], ['Смонтировать отопление и опрессовать', 52], ['Проложить вентиляцию', 56]]],
+    ['facade', 42, [['Утеплить стены', 18], ['Сделать армирующий слой', 28], ['Нанести отделку фасада', 42]]],
+    ['rough', 56, [['Оштукатурить стены', 20], ['Гидроизолировать санузлы', 24], ['Залить стяжку', 28], ['Высушить стяжку и проверить влажность', 56]]],
+    ['finish', 70, [['Уложить плитку', 20], ['Подготовить и покрасить стены', 38], ['Уложить напольные покрытия', 50], ['Установить межкомнатные двери', 57], ['Установить сантехнику', 63], ['Установить розетки и светильники', 70]]],
+    ['landscaping', 28, [['Сделать отмостку и отвод воды', 10], ['Проложить дорожки', 20], ['Озеленить участок', 28]]],
+  ];
+
+  // Изменения, которые создают план: даты этапов, задачи, критерии приёмки, статьи бюджета, документы и чек-листы.
+  // skip — ненужные этапы. id постоянные: если план создали на двух устройствах, записи не двоятся.
+  function typicalPlan({ title, start, skip = [] }) {
+    const { addDays } = root.Rem.calc;
+    const { STAGES } = root.Rem.model;
+    const changes = [{ kind: 'settings', id: 'project', record: title ? { title } : {} }];
+    let day = start;
+    for (const [stageId, days, tasks] of PLAN) {
+      if (skip.includes(stageId)) {
+        changes.push({ kind: 'stages', id: stageId, record: { need: 'no' } });
+        continue;
+      }
+      changes.push({ kind: 'stages', id: stageId, record: { need: 'yes', start: day, end: addDays(day, days - 1) } });
+      tasks.forEach(([name, due], index) => changes.push({ kind: 'tasks', id: `plan-${stageId}-${index + 1}`, record: {
+        title: name, stageId, start: addDays(day, index ? tasks[index - 1][1] : 0), due: addDays(day, due - 1), after: index ? [`plan-${stageId}-${index}`] : [],
+      } }));
+      const stage = STAGES.find(({ id }) => id === stageId).title;
+      changes.push({ kind: 'budget', id: `plan-${stageId}-materials`, record: { title: `Материалы: ${stage.toLowerCase()}`, stageId, category: 'materials' } },
+        { kind: 'budget', id: `plan-${stageId}-works`, record: { title: `Работы: ${stage.toLowerCase()}`, stageId, category: 'works' } });
+      day = addDays(day, days);
+    }
+    const seeded = (kind, items) => changes.push(...items.map(({ id, ...record }) => ({ kind, id, record })));
+    seeded('criteria', criteria.filter((item) => !skip.includes(item.stageId)));
+    seeded('documents', documents);
+    seeded('lists', lists);
+    return { changes, end: addDays(day, -1) };
+  }
+
   root.Rem = root.Rem || {};
-  root.Rem.seeds = { documents, criteria, lists, risks, orders, SEASONS };
+  root.Rem.seeds = { PLAN, typicalPlan, documents, criteria, lists, risks, orders, SEASONS };
 })(globalThis);
