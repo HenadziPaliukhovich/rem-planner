@@ -1,5 +1,6 @@
 'use strict';
 const { test, expect } = require('@playwright/test');
+const http = require('node:http');
 const { spawn, execFileSync } = require('node:child_process');
 const { mkdtempSync, rmSync, readdirSync } = require('node:fs');
 const { join } = require('node:path');
@@ -42,14 +43,20 @@ class Server {
 let server;
 let contexts;
 let errors;
+let servers;
 test.beforeEach(async () => {
   server = new Server();
   await server.start();
   contexts = [];
   errors = [];
+  servers = [];
 });
 test.afterEach(async () => {
   for (const context of contexts) await context.close();
+  for (const one of servers) {
+    one.closeAllConnections();
+    one.close();
+  }
   await server.stop();
   rmSync(server.dir, { recursive: true, force: true });
   expect(errors).toEqual([]);
@@ -318,8 +325,10 @@ test('свои данные до входа: объединение, отмен�
   await goto(pavel, 'data');
   await pavel.locator('#logout').click();
   await pavel.getByLabel('Стереть проект с этого устройства').check();
+  await pavel.evaluate(() => localStorage.setItem('rem-planner:data-v1', '{"version":1}'));
   await save(pavel, 'Выйти');
   await goto(pavel, 'home');
+  expect(await pavel.evaluate(() => localStorage.getItem('rem-planner:data-v1'))).toBeNull();
   await expect(pavel.locator('#start-plan')).toBeVisible();
   await syncNow(anna);
   await expect(card(anna, 'Общая задача')).toBeVisible();
@@ -349,4 +358,153 @@ test('сервер восстановлен из старой копии: уст
   await synced(anna);
   await syncNow(pavel);
   await expect(pavel.locator('main')).toContainText('Без сеанса');
+});
+
+// Прокси перед сервером, как Tailscale или Caddy: пока сервер лежит, отвечает 502 он сам. page — чем подменить страницу.
+async function proxy(t = {}) {
+  const front = http.createServer((request, response) => {
+    const bad = () => { response.writeHead(502, { 'content-type': 'text/html' }); response.end('Bad Gateway'); };
+    if (t.down) {
+      bad();
+      return;
+    }
+    const inner = http.request({ port: server.port, path: request.url, method: request.method, headers: { ...request.headers, 'if-none-match': '' } }, async (answer) => {
+      const parts = [];
+      for await (const part of answer) parts.push(part);
+      let body = Buffer.concat(parts);
+      const headers = { ...answer.headers };
+      if (t.page && request.url === '/' && body.length) body = Buffer.from(t.page(body.toString()));
+      delete headers['content-length'];
+      response.writeHead(answer.statusCode, headers);
+      response.end(body);
+    });
+    inner.on('error', bad);
+    request.pipe(inner);
+  });
+  await new Promise((resolve) => { front.listen(0, resolve); });
+  servers.push(front);
+  return `http://localhost:${front.address().port}/`;
+}
+
+const controlled = async (page) => {
+  await page.evaluate(() => navigator.serviceWorker.ready);
+  await expect.poll(() => page.evaluate(() => Boolean(navigator.serviceWorker.controller))).toBe(true);
+};
+
+test('сервер остановлен, а прокси перед ним отвечает 502: программа открывается и копит правки', async ({ browser }) => {
+  const state = {};
+  const url = await proxy(state);
+  const anna = await device(browser, LAPTOP);
+  await anna.goto(url);
+  await controlled(anna);
+  await login(anna, 'Анна');
+  await synced(anna);
+  state.down = true;
+  await anna.goto(`${url}#stages`);
+  await anna.reload();
+  await expect(anna.locator('#stage-zero')).toBeVisible();
+  await addTask(anna, 'Без сервера');
+  await expect(chip(anna)).toContainText('Без связи · ждут: 1');
+  state.down = false;
+  await syncNow(anna);
+});
+
+test('обновление скачалось не целиком: без связи открывается прежняя версия', async ({ browser }) => {
+  const state = {};
+  const url = await proxy(state);
+  const anna = await device(browser, LAPTOP);
+  await anna.goto(url);
+  await controlled(anna);
+  // Страница уже новая, а новый офлайн-набор установиться не успел.
+  state.page = (text) => text.replace(/\?v=[\d.]+/g, '?v=99.0.0');
+  await anna.reload();
+  await expect(anna.locator('script[src="js/app.js?v=99.0.0"]')).toHaveCount(1);
+  await expect(anna.locator('#start-plan')).toBeVisible();
+  await anna.context().setOffline(true);
+  state.down = true;
+  await anna.reload();
+  await expect(anna.locator('#start-plan')).toBeVisible();
+});
+
+test('запись другой вкладки, о которой эта ещё не знает, уходит на сервер', async ({ browser }) => {
+  const anna = await device(browser, LAPTOP, { user: 'Анна' });
+  await synced(anna);
+  await anna.evaluate(() => {
+    const { state } = Rem.core.app;
+    const record = { id: 'other', updated: Date.now(), ...Rem.model.blank('tasks', { title: 'Из другой вкладки' }) };
+    Rem.core.saveMeta({ dirty: { 'tasks/other': 0 } });
+    localStorage.setItem('rem-planner:data', JSON.stringify({ ...state, tasks: [record] }));
+  });
+  await syncNow(anna);
+  const pavel = await device(browser, PHONE, { user: 'Павел' });
+  await synced(pavel);
+  expect((await content(pavel)).tasks.map(({ title }) => title)).toEqual(['Из другой вкладки']);
+});
+
+test('запись правили ещё раз, пока шёл обмен: чужая версия видна как расхождение', async ({ browser }) => {
+  const anna = await device(browser, LAPTOP, { user: 'Анна' });
+  await synced(anna);
+  await addTask(anna, 'Окна');
+  await synced(anna);
+  const pavel = await device(browser, PHONE, { user: 'Павел' });
+  await synced(pavel);
+  const edit = (page, assignee) => page.evaluate((value) => Rem.core.save('tasks', Rem.core.app.state.tasks[0].id, { assignee: value }), assignee);
+  await pavel.context().setOffline(true);
+  await edit(pavel, 'Павел-1');
+  await pavel.waitForTimeout(20);
+  await edit(anna, 'Анна');
+  await synced(anna);
+  let release;
+  await pavel.route('**/api/sync', async (route) => {
+    const response = await route.fetch();
+    await new Promise((resolve) => { release = resolve; });
+    await route.fulfill({ response });
+  }, { times: 1 });
+  await pavel.context().setOffline(false);
+  await expect.poll(() => Boolean(release)).toBe(true);
+  await edit(pavel, 'Павел-2');
+  release();
+  await synced(pavel);
+  const lost = await pavel.evaluate(() => Rem.core.meta().conflicts.map((item) => item.lost.assignee));
+  expect(lost.sort()).toEqual(['Анна', 'Павел-1']);
+});
+
+test('негодный файл не задерживает остальные', async ({ browser }) => {
+  const pavel = await device(browser, PHONE, { user: 'Павел' });
+  await synced(pavel);
+  let count = 0;
+  await pavel.route('**/api/files/*', (route) => {
+    count += 1;
+    return count === 1 ? route.fulfill({ status: 413, json: { error: 'Файл слишком большой' } }) : route.continue();
+  });
+  await pavel.locator('#bar-add').click();
+  await pavel.locator('#add-quick-defect').click();
+  const image = await photo(pavel);
+  await pavel.getByLabel('Фото').setInputFiles([image, { ...image, name: 'second.png' }]);
+  await expect(pavel.locator('.thumb-edit img')).toHaveCount(2);
+  await pavel.getByLabel('Описание *').fill('Трещина');
+  await save(pavel);
+  await expect(chip(pavel)).toContainText('Ошибка обмена');
+  expect(readdirSync(join(server.dir, 'files'))).toHaveLength(1);
+});
+
+test('вторую версию вернуть нельзя: она не пропадает', async ({ browser }) => {
+  const anna = await device(browser, LAPTOP, { user: 'Анна' });
+  await synced(anna);
+  let removed = 0;
+  await anna.route('**/api/conflicts/*', (route) => {
+    removed += 1;
+    return route.fulfill({ json: {} });
+  });
+  await anna.evaluate(() => {
+    const { core, model } = Rem;
+    core.change([{ kind: 'tasks', id: 'a', record: { title: 'Арматура' } }, { kind: 'tasks', id: 'b', record: { title: 'Бетон', after: ['a'] } }]);
+    const lost = { id: 'b', updated: 1, ...model.blank('tasks', { title: 'Бетон', after: ['a'], status: 'doing' }) };
+    core.saveMeta({ conflicts: [{ id: 1, at: Date.now(), by: 'Павел', kind: 'tasks', record: 'b', lost, kept: null }] });
+    core.app.render();
+  });
+  await anna.getByRole('button', { name: /Правили оба: Бетон/ }).click();
+  await save(anna, 'Вернуть вторую версию');
+  await expect(dialog(anna)).toContainText('Сначала завершите: Арматура');
+  expect(removed).toBe(0);
 });
