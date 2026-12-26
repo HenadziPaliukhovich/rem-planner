@@ -4,21 +4,24 @@
 
   const { STAGES, FIELDS, isFixed, blank, checkRecord, stageTitle, optionsOf, optionTitle, titleOf } = root.Rem.model;
   const calc = root.Rem.calc;
-  const { trimLog } = root.Rem.merge;
+  const { trimLog, changesBetween, keyOf } = root.Rem.merge;
   const ui = root.Rem.ui;
-  const { el, button, select, confirmDialog, recordDialog, fileButton } = ui;
+  const { el, button, iconButton, select, confirmDialog, recordDialog, fileButton } = ui;
   const storage = root.Rem.storage;
   const browserStorage = () => root.localStorage;
   const AUTHOR_KEY = 'rem-planner:author';
   const EXPORT_KEY = 'rem-planner:last-export';
+  const SYNC_KEY = 'rem-planner:sync';
   const MAX_LOG_TEXT = 2000;
 
   const loaded = storage.load(browserStorage);
   // Всё, что меняется во время работы. filters живут до закрытия страницы.
-  const app = { state: loaded.state, loadError: loaded.error, storedText: loaded.raw, render: () => {}, filters: {} };
+  const app = { state: loaded.state, loadError: loaded.error, storedText: loaded.raw, render: () => {}, refresh: () => {}, filters: {}, limits: {}, target: '', printing: false };
   const notice = document.getElementById('notice');
 
   const today = () => calc.isoDate(new Date());
+  // Время с поправкой на часы сервера, если он есть.
+  const now = () => Date.now() + (meta().offset || 0);
   // randomUUID недоступен при открытии по http с телефона.
   const newId = () => `${Date.now().toString(36)}-${Math.random().toString(36).slice(2, 10)}`;
   ui.source.state = () => app.state;
@@ -40,7 +43,20 @@
     }
   }
 
+  // Состояние обмена с сервером: чья база (epoch), что уже получено (cursor), что ещё не отправлено (dirty).
+  // Читается каждый раз заново: его меняют и другие вкладки.
+  function meta() {
+    try {
+      return { dirty: {}, ...JSON.parse(root.localStorage.getItem(SYNC_KEY) || '{}') };
+    } catch {
+      return { dirty: {} };
+    }
+  }
+  const saveMeta = (changes) => root.localStorage.setItem(SYNC_KEY, JSON.stringify({ ...meta(), ...changes }));
+
   const showDate = (iso) => iso.split('-').reverse().join('.');
+  const MONTHS = ['Январь', 'Февраль', 'Март', 'Апрель', 'Май', 'Июнь', 'Июль', 'Август', 'Сентябрь', 'Октябрь', 'Ноябрь', 'Декабрь'];
+  const showMonth = (key) => (key ? `${MONTHS[key.slice(5, 7) - 1]} ${key.slice(0, 4)}` : 'Без даты');
   const showMoney = (value) => value.toLocaleString('ru-RU', { minimumFractionDigits: 2, maximumFractionDigits: 2 });
   const showNumber = (value) => value.toLocaleString('ru-RU', { maximumFractionDigits: 3 });
   const showSum = ({ amount, currency }) => `${showMoney(amount)} ${currency}`;
@@ -52,34 +68,102 @@
     return days > 0 ? `через ${days} дн.` : `${-days} дн. назад`;
   };
 
+  // Сообщение внизу экрана. Ошибка висит, пока её не закроют или не сделают что-то ещё.
+  let noticeTimer = 0;
   function notify(text, isError = false, action = null) {
-    notice.replaceChildren(text, ...(action ? [' ', action] : []));
+    clearTimeout(noticeTimer);
     notice.classList.toggle('error', isError);
+    if (!text) {
+      notice.replaceChildren();
+      return;
+    }
+    notice.replaceChildren(el('span', {}, text), ...(action ? [action] : []), iconButton('close', 'Закрыть сообщение', () => notify(''), { id: 'notice-close' }));
+    if (!isError) noticeTimer = setTimeout(() => notify(''), action ? 15000 : 6000);
   }
 
   // --- Запись ---
 
+  // Подхватывает запись другой вкладки, если событие о ней ещё не дошло.
+  function adopt() {
+    const raw = browserStorage().getItem(storage.KEY);
+    if (raw === null || raw === app.storedText) return;
+    const fresh = storage.load(browserStorage);
+    if (!fresh.error) Object.assign(app, { state: fresh.state, storedText: fresh.raw });
+  }
+
   // Новое состояние принимается, только если оно записалось.
-  function commit(next) {
+  // remote — изменения пришли с сервера: отправлять их обратно не нужно, а строку уведомлений трогать незачем.
+  function commit(next, { remote = false } = {}) {
     try {
-      storage.save(browserStorage, next);
+      const { epoch, dirty } = meta();
+      if (epoch && !remote) {
+        const old = Object.fromEntries(changesBetween(next, app.state).map((change) => [keyOf(change), change.deleted ? change.updated : change.record.updated]));
+        for (const change of changesBetween(app.state, next)) dirty[keyOf(change)] ??= old[keyOf(change)] || 0;
+        saveMeta({ dirty });
+      }
+      app.storedText = storage.save(browserStorage, next);
     } catch {
-      throw new Error('Не удалось сохранить: нет места или доступа к хранилищу. Изменение не принято.');
+      throw new Error('Не удалось сохранить: в хранилище браузера нет места или доступа. Изменение не принято. Сделайте копию в разделе «Данные» и освободите память устройства.');
     }
     app.state = next;
     app.loadError = '';
+    if (remote) {
+      app.refresh();
+      return;
+    }
     notify('');
     app.render();
+    root.Rem.sync?.changed();
+    askToKeep();
   }
 
-  const undoButton = (previous) => button('Отменить', () => {
-    try {
-      commit(previous);
-      notify('Отменено.');
-    } catch (error) {
-      notify(error.message, true);
+  // Без этого браузер при нехватке места может стереть данные сам. Спрашиваем один раз, после первой записи.
+  let asked = false;
+  function askToKeep() {
+    if (asked) return;
+    asked = true;
+    root.navigator.storage?.persist?.().catch(() => {});
+  }
+
+  // Отменяет только то, что изменилось между previous и after: правки, пришедшие позже, остаются.
+  function undo(previous, after) {
+    const shared = Boolean(meta().epoch);
+    const next = { ...app.state };
+    const updated = now();
+    for (const change of changesBetween(previous, after)) {
+      const { kind } = change;
+      const id = change.deleted ? change.id : change.record.id;
+      if (kind === 'log') {
+        if (!shared) next.log = next.log.filter((entry) => entry.id !== id);
+        continue;
+      }
+      const was = previous[kind].find((item) => item.id === id);
+      const mark = previous.deleted.find((item) => item.kind === kind && item.id === id);
+      next.deleted = next.deleted.filter((item) => item.kind !== kind || item.id !== id);
+      // На сервере и на втором устройстве отменяемое уже могло быть, поэтому отмена — тоже новая правка.
+      const time = shared ? Math.max(updated, (next[kind].find((item) => item.id === id)?.updated || 0) + 1, (change.updated || 0) + 1) : 0;
+      if (was) {
+        const back = shared ? { ...was, updated: time } : was;
+        next[kind] = next[kind].some((item) => item.id === id) ? next[kind].map((item) => (item.id === id ? back : item)) : [...next[kind], back];
+      } else next[kind] = next[kind].filter((item) => item.id !== id);
+      if (!was && shared) next.deleted = [...next.deleted, { kind, id, updated: time }];
+      else if (mark && !was) next.deleted = [...next.deleted, mark];
     }
-  }, { id: 'undo' });
+    commit(next);
+  }
+
+  // Вызывать сразу после изменения, которое предлагаем отменить.
+  function undoButton(previous) {
+    const after = app.state;
+    return button('Отменить', () => {
+      try {
+        undo(previous, after);
+        notify('Отменено.');
+      } catch (error) {
+        notify(error.message, true);
+      }
+    }, { id: 'undo' });
+  }
 
   function showValue(field, value) {
     if (value === '' || value === null || (Array.isArray(value) && !value.length)) return '—';
@@ -130,15 +214,18 @@
 
   // changes: { kind, id, record } — добавить или изменить; { kind, id, remove: true } — удалить.
   // Все изменения проходят одной записью: либо все, либо ни одного.
-  function change(changes, reason = '') {
+  // summary — одна строка истории вместо записи о каждом изменении (для заготовок).
+  function change(changes, reason = '', summary = '') {
     const state = { ...app.state };
     const log = [];
+    const time = now();
+    const by = (deviceGet(AUTHOR_KEY) || meta().user || '').slice(0, 200);
     let touched = false;
     for (const { kind, id, record, remove } of changes) {
       const before = state[kind].find((item) => item.id === id);
-      const updated = Math.max(Date.now(), (before?.updated || 0) + 1);
+      const updated = Math.max(time, (before?.updated || 0) + 1);
       const note = (action, title, text) => log.push({
-        id: newId(), updated, by: deviceGet(AUTHOR_KEY).slice(0, 200), kind, record: id, action, title, text, reason,
+        id: newId(), updated, by, kind, record: id, action, title, text, reason,
       });
       if (remove) {
         state[kind] = state[kind].filter((item) => item.id !== id);
@@ -158,6 +245,7 @@
       else if (text) note('edit', titleOf(kind, next), text);
     }
     if (!touched) return;
+    if (summary) log.splice(0, log.length, { ...log[0], kind: 'settings', record: 'project', action: 'add', title: summary, text: '' });
     state.log = trimLog([...state.log, ...log]);
     commit(state);
   }
@@ -184,28 +272,66 @@
 
   const REASON_KINDS = ['stages', 'budget', 'defects', 'decisions', 'orders'];
 
-  function openNew(kind, title, initial = {}, afterSave = []) {
-    recordDialog(FIELDS[kind], title, blank(kind, initial), (record) =>
-      change([{ kind, id: newId(), record }, ...afterSave]));
+  // Главное для быстрой записи на стройке; остальное — под «Ещё поля».
+  const QUICK = {
+    expenses: ['files', 'amount', 'title', 'category', 'date'],
+    defects: ['files', 'title', 'severity', 'roomId', 'due'],
+    tasks: ['title', 'due', 'assignee', 'stageId'],
+    diary: ['title', 'files', 'date'],
+    materials: ['title', 'qty', 'unit', 'due'],
+  };
+
+  // Черновик: телефон может закрыть вкладку, пока открыта камера, и введённое не должно пропасть.
+  const DRAFT_KEY = 'rem-planner:draft';
+  const dropDraft = () => deviceSet(DRAFT_KEY, '');
+  function draft() {
+    try {
+      const saved = JSON.parse(deviceGet(DRAFT_KEY));
+      const { record, errors } = checkRecord(saved.kind, saved.record);
+      return { ...saved, record: { ...record, ...Object.fromEntries(Object.keys(errors).map((name) => [name, blank(saved.kind)[name]])) } };
+    } catch {
+      return null;
+    }
   }
 
-  function openEdit(kind, item, title = 'Изменить') {
-    recordDialog(FIELDS[kind], title, item, (record, reason) => save(kind, item.id, record, reason),
-      { askReason: REASON_KINDS.includes(kind) });
+  function openNew(kind, title, initial = {}, { quick = false, restored = null } = {}) {
+    // Повторное сохранение того же черновика не должно создать вторую запись.
+    const id = restored?.id || newId();
+    recordDialog(FIELDS[kind], title, blank(kind, initial), (record) => change([{ kind, id, record }]), {
+      quick: quick ? QUICK[kind] : null,
+      onInput: (record) => deviceSet(DRAFT_KEY, JSON.stringify({ kind, title, quick, id, record })),
+      onClose: () => {
+        dropDraft();
+        app.render();
+      },
+    });
   }
 
-  const addButton = (kind, text, title, initial = () => ({}), id = `add-${kind}`) =>
-    button(text, () => openNew(kind, title, initial()), { id, class: 'primary' });
+  // preset — значения, которые окно предлагает сразу (например, сегодняшняя дата проверки).
+  function openEdit(kind, item, title = 'Изменить', preset = {}) {
+    const remove = isFixed(kind, item.id) ? null : iconButton('trash', 'Удалить', (event) => {
+      event.target.closest('dialog').close();
+      confirmDelete(kind, item);
+    }, { text: 'Удалить', class: 'icon-button danger-text' });
+    recordDialog(FIELDS[kind], title, { ...item, ...preset }, (record, reason) => {
+      // Пишем только то, что изменил человек: пока окно было открыто, другие поля могли прийти со второго устройства.
+      const edited = FIELDS[kind].filter(({ name }) => JSON.stringify(record[name]) !== JSON.stringify(item[name])).map(({ name }) => [name, record[name]]);
+      const exists = app.state[kind].some(({ id }) => id === item.id);
+      save(kind, item.id, exists ? Object.fromEntries(edited) : record, reason);
+    }, { askReason: REASON_KINDS.includes(kind), extra: remove });
+  }
 
-  const editButton = (kind, item, title) => button('Изменить', () => openEdit(kind, item, title), { id: `edit-${kind}-${item.id}` });
+  const addButton = (kind, text, title, initial = () => ({}), id = `add-${kind}`, options = {}) =>
+    iconButton('plus', text, () => openNew(kind, title, initial(), options), { id, class: 'icon-button primary', text });
 
-  function deleteButton(kind, item) {
-    if (isFixed(kind, item.id)) return null;
-    return button('Удалить', () => confirmDialog('Удалить запись?', titleOf(kind, item), 'Удалить', () => {
+  const editButton = (kind, item, title) => iconButton('edit', 'Изменить', () => openEdit(kind, item, title), { id: `edit-${kind}-${item.id}` });
+
+  function confirmDelete(kind, item) {
+    confirmDialog('Удалить запись?', titleOf(kind, item), 'Удалить', () => {
       const previous = app.state;
       change([{ kind, id: item.id, remove: true }]);
       notify('Запись удалена.', false, undoButton(previous));
-    }), { id: `delete-${kind}-${item.id}` });
+    });
   }
 
   function statusSelect(kind, item) {
@@ -228,19 +354,25 @@
 
   // Строка чек-листа: отметка, правка, удаление.
   const checkRow = (kind, item) => el('li', { class: 'check-row', id: `card-${kind}-${item.id}`, tabindex: -1 },
-    el('label', { class: 'check' }, checkbox(kind, item), item.title), editButton(kind, item, 'Изменить пункт'), deleteButton(kind, item));
+    el('label', { class: 'check' }, checkbox(kind, item), item.title), editButton(kind, item, 'Изменить пункт'));
 
   // Добавляет заготовки, которых ещё нет и которые не удаляли.
   function seedButton(kind, items, text, id = `seed-${kind}`) {
     const missing = items.filter((item) => !app.state[kind].some((record) => record.id === item.id)
       && !app.state.deleted.some((mark) => mark.kind === kind && mark.id === item.id));
     if (!missing.length) return null;
-    return button(text, () => quietly(() => change(missing.map(({ id: seedId, ...record }) => ({ kind, id: seedId, record })))), { id });
+    return button(text, () => quietly(() => change(missing.map(({ id: seedId, ...record }) => ({ kind, id: seedId, record })), '', text)), { id });
   }
 
   // --- Общий вид ---
 
   const empty = (text) => el('p', { class: 'muted' }, text);
+  // Пустой раздел: что здесь будет и с чего начать.
+  const blankState = (iconName, title, text, ...actions) => el('div', { class: 'blank' }, ui.icon(iconName), el('p', { class: 'card-title' }, title),
+    text ? el('p', { class: 'muted' }, text) : null, actions.filter(Boolean).length ? el('div', { class: 'actions' }, ...actions) : null);
+  // Пояснение, которое нужно один раз: свёрнуто, чтобы не занимать экран.
+  const hint = (title, ...texts) => el('details', { class: 'hint' }, el('summary', {}, title), ...texts.map((text) => el('p', {}, text)));
+  const badge = (text, tone = '') => el('span', { class: `badge ${tone}` }, text);
   const fact = (label, value) => (value ? el('p', { class: 'fact' }, el('b', {}, `${label}: `), value) : null);
   const link = (url, text = 'Открыть ссылку') => (url ? el('a', { href: url, target: '_blank', rel: 'noopener noreferrer' }, text) : null);
   const phone = (number) => {
@@ -250,13 +382,30 @@
   const gallery = (kind, item) => (item.files.length
     ? el('div', { class: 'thumbs' }, ...item.files.map((file) => fileButton(file, `file-${kind}-${item.id}`))) : null);
 
-  function card(kind, item, details, controls, modifier = '') {
-    return el('li', { class: `card ${modifier}`, id: `card-${kind}-${item.id}`, tabindex: -1 },
-      el('div', { class: 'card-body' }, el('p', { class: 'card-title' }, titleOf(kind, item)), ...details, item.files ? gallery(kind, item) : null),
-      el('div', { class: 'actions' }, ...controls));
+  // value — главное число записи справа от названия; badges — короткие отметки под ним.
+  function card(kind, item, details, controls, modifier = '', { value = '', badges = [] } = {}) {
+    const buttons = controls.filter(Boolean);
+    const slim = buttons.length === 1;
+    return el('li', { class: `card ${slim ? 'slim' : ''} ${modifier}`, id: `card-${kind}-${item.id}`, tabindex: -1 },
+      el('div', { class: 'card-body' },
+        el('div', { class: 'card-head' }, el('p', { class: 'card-title' }, titleOf(kind, item)), value ? el('p', { class: 'card-value' }, value) : null),
+        badges.some(Boolean) ? el('div', { class: 'badges' }, ...badges) : null,
+        el('div', { class: 'facts' }, ...details), item.files ? gallery(kind, item) : null),
+      el('div', { class: 'actions' }, ...buttons));
   }
 
   const cards = (list) => el('ul', { class: 'cards' }, ...list);
+
+  // Длинный список по частям. Печать и переход к записи показывают столько, сколько нужно.
+  const PAGE = 40;
+  function paged(name, list, renderList) {
+    const target = list.findIndex((item) => item.id === app.target);
+    const limit = app.printing ? list.length : Math.max(app.limits[name] || PAGE, target + 1);
+    return [...[renderList(list.slice(0, limit))].flat(), list.length > limit ? button(`Показать ещё ${Math.min(PAGE * 2, list.length - limit)} из ${list.length - limit}`, () => {
+      app.limits[name] = limit + PAGE * 2;
+      app.render();
+    }, { id: `more-${name}`, class: 'wide-button' }) : null];
+  }
   const row = (...items) => el('div', { class: 'actions toolbar' }, ...items);
 
   function table(caption, headers, rows) {
@@ -276,6 +425,7 @@
         id: `filter-${name}-${field}`,
         onchange: (event) => {
           chosen[field] = event.target.value;
+          delete app.limits[name];
           app.render();
         },
       }));
@@ -313,10 +463,10 @@
   };
 
   root.Rem.core = {
-    app, today, newId, deviceGet, deviceSet, AUTHOR_KEY, EXPORT_KEY,
-    showDate, showMoney, showNumber, showSum, showSums, showDays, notify, commit, change, save, quietly, undoButton,
-    refTitle, openNew, openEdit, addButton, editButton, deleteButton, statusSelect, checkRow, seedButton,
-    empty, fact, link, phone, card, cards, row, table, filterBar, filtered, stageFilter, byDate, printSheet, signature, go,
+    app, today, now, newId, deviceGet, deviceSet, meta, saveMeta, adopt, AUTHOR_KEY, EXPORT_KEY,
+    showDate, showMonth, showMoney, showNumber, showSum, showSums, showDays, notify, commit, change, save, quietly, undoButton,
+    refTitle, describe, draft, dropDraft, openNew, openEdit, addButton, editButton, statusSelect, checkRow, seedButton,
+    empty, blankState, hint, badge, fact, link, phone, card, cards, paged, row, table, filterBar, filtered, stageFilter, byDate, printSheet, signature, go,
     stageTitle, optionTitle, STAGES,
   };
   root.Rem.views = {};

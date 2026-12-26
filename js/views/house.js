@@ -6,12 +6,12 @@
   const calc = root.Rem.calc;
   const { MARKS, LAYERS, titleOf } = root.Rem.model;
   const core = root.Rem.core;
-  const { app, today, showNumber, empty, fact, card, cards, row, addButton, editButton, deleteButton } = core;
+  const { app, today, showNumber, empty, fact, card, cards, row, addButton, editButton } = core;
 
   function renderRooms() {
     const { rooms } = app.state;
     const add = addButton('rooms', 'Добавить помещение', 'Новое помещение', nextPlace);
-    if (!rooms.length) return [row(add), empty('Помещений пока нет. По размерам посчитаются площади, а помещение появится на плане.')];
+    if (!rooms.length) return [core.blankState('house', 'Помещений пока нет', 'По размерам посчитаются площади пола и стен, а помещение появится на плане.', add)];
     const total = rooms.reduce((sum, room) => sum + calc.roomSizes(room).floor, 0);
     return [row(add), el('p', {}, `Помещений: ${rooms.length}. Общая площадь: ${showNumber(Math.round(total * 100) / 100)} м².`),
       cards([...rooms].sort((a, b) => a.floor.localeCompare(b.floor, 'ru', { numeric: true })).map((room) => {
@@ -25,7 +25,7 @@
           known ? fact('Стены без проёмов', `${showNumber(sizes.walls)} м²`) : null,
           known ? fact('Периметр', `${showNumber(sizes.perimeter)} м`) : null,
           fact('Отделка', room.finish), fact('Дефектов в работе', defects ? String(defects) : ''),
-        ], [editButton('rooms', room, 'Изменить помещение'), deleteButton('rooms', room)]);
+        ], [editButton('rooms', room, 'Изменить помещение')]);
       }))];
   }
 
@@ -222,11 +222,11 @@
       })),
       noSize.length ? el('p', { class: 'muted' }, `Без размеров, поэтому не на плане: ${noSize.map((room) => room.title).join(', ')}.`) : null,
       el('div', { class: 'plan-box' }, drawing(rooms, visible)),
-      empty('Клетка — 1 метр, шаг привязки — 10 см. Нажатие открывает размеры. С клавиатуры: Tab — выбрать, стрелки — двигать на 10 см, с Shift — на 1 м. Помещение удаляется в разделе «Помещения», элемент — в списке ниже.'),
+      empty('Клетка — 1 метр, шаг привязки — 10 см. Нажатие открывает размеры. С клавиатуры: Tab — выбрать, стрелки — двигать на 10 см, с Shift — на 1 м. Там же можно удалить.'),
       marks.length ? el('h3', {}, 'Элементы') : null,
       cards(marks.map((mark) => el('li', { class: 'card' },
         el('div', { class: 'card-body' }, el('p', { class: 'card-title' }, titleOf('marks', mark)), fact('Дефект', core.refTitle('defects', mark.defectId))),
-        el('div', { class: 'actions' }, editButton('marks', mark, 'Изменить элемент'), deleteButton('marks', mark))))),
+        el('div', { class: 'actions' }, editButton('marks', mark, 'Изменить элемент'))))),
     ];
   }
 

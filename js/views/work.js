@@ -7,7 +7,7 @@
   const seeds = root.Rem.seeds;
   const { LISTS } = root.Rem.model;
   const core = root.Rem.core;
-  const { app, STAGES, today, showDate, stageTitle, empty, fact, card, cards, row, addButton, editButton, deleteButton, statusSelect } = core;
+  const { app, STAGES, today, showDate, stageTitle, empty, fact, card, cards, row, addButton, editButton, statusSelect } = core;
 
   const openStages = new Set();
 
@@ -18,7 +18,7 @@
     return card('tasks', task, [fact('Исполнитель', task.assignee), fact('Начало', task.start && showDate(task.start)), fact('Срок', due),
       fact('Выполнена', task.doneOn && showDate(task.doneOn)), fact('Ждёт', task.status === 'done' ? '' : waiting),
       fact('Помещение', core.refTitle('rooms', task.roomId)), fact('Заметка', task.note)],
-    [statusSelect('tasks', task), editButton('tasks', task, 'Изменить задачу'), deleteButton('tasks', task)],
+    [statusSelect('tasks', task), editButton('tasks', task, 'Изменить задачу')],
     overdue ? 'overdue' : task.status === 'done' ? 'done' : '');
   }
 
@@ -35,7 +35,9 @@
   function stageBlock(stage) {
     const { state } = app;
     const id = stage.id;
-    const tasks = state.tasks.filter((task) => task.stageId === id).sort(core.byDate('due'));
+    const tasks = state.tasks.filter((task) => task.stageId === id)
+      // Готовое — в конец: открывают этап ради того, что ещё делать.
+      .sort((a, b) => (a.status === 'done') - (b.status === 'done') || core.byDate('due')(a, b));
     const criteria = state.criteria.filter((item) => item.stageId === id);
     const { total, done, overdue } = calc.progress(tasks, today());
     const info = STAGES.find((item) => item.id === id);
@@ -45,22 +47,31 @@
       : percent === null ? 'нет задач' : `${percent}%${how}${total ? ` (${done} из ${total})` : ''}`;
     const dates = stage.start || stage.end ? `${stage.start ? showDate(stage.start) : '…'} — ${stage.end ? showDate(stage.end) : '…'}` : '';
     const key = id || 'none';
-    return el('details', {
+    const details = el('details', {
       class: `stage ${stage.need === 'no' ? 'off' : ''}`,
       id: id ? `card-stages-${id}` : undefined,
       open: openStages.has(key),
-      ontoggle: (event) => (event.target.open ? openStages.add(key) : openStages.delete(key)),
+      ontoggle: () => {
+        if (details.open) {
+          openStages.add(key);
+          fill();
+        } else openStages.delete(key);
+      },
     },
     el('summary', { id: `stage-${key}` },
       el('span', { class: 'stage-title' }, stageTitle(id)),
-      overdue ? el('span', { class: 'badge' }, `Просрочено: ${overdue}`) : null,
+      overdue ? core.badge(`Просрочено: ${overdue}`, 'bad') : null,
       dates ? el('span', { class: 'muted' }, dates) : null,
       el('span', { class: 'muted' }, label),
-      el('progress', { max: 100, value: percent || 0, 'aria-label': `Выполнение: ${stageTitle(id)}` })),
-    info?.hint ? empty(info.hint) : null,
+      el('progress', { max: 100, value: percent || 0, 'aria-label': `Выполнение: ${stageTitle(id)}` })));
+    // Содержимое свёрнутого этапа не строится: задач сотни, а открыт обычно один.
+    const fill = () => {
+      if (details.childElementCount === 1) details.append(...content().filter(Boolean));
+    };
+    const content = () => [info?.hint ? empty(info.hint) : null,
     fact('Заметка', stage.note),
     id ? fact('После этапов', stage.after.map(stageTitle).join(', ')) : null,
-    cards(tasks.map(taskCard)),
+    ...core.paged(`tasks-${key}`, tasks, (part) => cards(part.map(taskCard))),
     id ? el('h3', {}, 'Критерии приёмки') : null,
     id && !criteria.length ? empty('Критериев пока нет.') : null,
     id ? el('ul', { class: 'check-list' }, ...criteria.map((item) => core.checkRow('criteria', item))) : null,
@@ -70,18 +81,21 @@
       id ? button('Даты и настройки этапа', () => core.openEdit('stages', stage, stageTitle(id)), { id: `edit-stages-${id}` }) : null,
       !id || stage.need === 'no' ? null : stage.closed
         ? button('Открыть заново', () => core.quietly(() => core.save('stages', id, { closed: '' })), { id: `close-${id}` })
-        : button('Закрыть этап', () => closeStage(stage), { id: `close-${id}` })));
+        : button('Закрыть этап', () => closeStage(stage), { id: `close-${id}` }))];
+    if (openStages.has(key) || app.printing) fill();
+    return details;
   }
 
   function renderStages() {
     const { state } = app;
     const all = calc.progress(state.tasks, today());
     const summary = all.total === 0
-      ? 'Задач пока нет. Откройте этап и добавьте первую.'
+      ? 'Задач пока нет. Откройте этап и добавьте первую или создайте типовой план.'
       : `Готово задач: ${all.done} из ${all.total} (${all.percent}%). Просрочено: ${all.overdue}.`;
     const loose = state.tasks.some((task) => task.stageId === '');
     return [el('p', {}, summary),
-      empty('Этап закрывается, когда готовы его задачи, критерии приёмки и проверки скрытых работ.'),
+      state.tasks.length ? null : row(button('Создать типовой план', root.Rem.views.home.createPlan, { id: 'stages-plan', class: 'primary' })),
+      core.hint('Когда закрывается этап', 'Когда готовы его задачи, критерии приёмки и проверки скрытых работ и устранены серьёзные дефекты.'),
       ...state.stages.map(stageBlock),
       loose ? stageBlock({ id: '', need: 'yes', closed: '', percent: null, start: '', end: '', note: '', after: [] }) : null];
   }
@@ -151,8 +165,14 @@
       events.length ? row(button('Сохранить в календарь (.ics)', () =>
         download(root.Rem.exporter.ics(events), 'rem-planner-sroki.ics', 'text/calendar'), { id: 'export-ics' })) : empty('Сроков пока нет.'),
       events.length ? empty('Файл открывается в календаре телефона или компьютера; напоминание придёт в 9 утра накануне. После изменения сроков сохраните файл ещё раз.') : null,
-      ...months.flatMap((key) => [el('h4', {}, `${key.slice(5)}.${key.slice(0, 4)}`),
-        root.Rem.views.home.eventList(events.filter((event) => event.date.startsWith(key)), 'date')]),
+      ...months.map((key) => {
+        const list = events.filter((event) => event.date.startsWith(key));
+        const late = list.filter((event) => event.date < today()).length;
+        // Прошлое и два ближайших месяца открыты, дальние свёрнуты.
+        return el('details', { class: 'month', open: Boolean(late) || key <= calc.addDays(today(), 31).slice(0, 7) },
+          el('summary', { id: `month-${key}` }, el('b', {}, core.showMonth(key)), el('span', { class: 'muted' }, String(list.length)), late ? core.badge(`Просрочено: ${late}`, 'bad') : null),
+          root.Rem.views.home.eventList(list, `date-${key}`));
+      }),
       core.table('Сезонный календарь', ['Сезон', 'Месяцы', 'Что удобно делать'], seeds.SEASONS.map((season) => [
         season.title + (season.months.includes(month) ? ' — сейчас' : ''), season.label, season.text])),
     ];
@@ -179,14 +199,12 @@
       row(addButton('checks', 'Добавить свою проверку', 'Новая проверка')),
       cards(checks.map((check) => {
         const edit = button(check.date ? 'Изменить' : 'Отметить',
-          () => core.openEdit('checks', { ...check, date: check.date || today() }, check.title),
+          () => core.openEdit('checks', check, check.title, check.date ? {} : { date: today() }),
           { id: `edit-checks-${check.id}`, class: check.date ? '' : 'primary' });
         return card('checks', check, [
-          fact('Этап', stageTitle(check.stageId)),
-          fact('Состояние', check.date ? `✓ проверено ${showDate(check.date)}` : 'не проверено'),
-          fact('Проверил', check.by), fact('Заметка', check.note),
-        ], [edit, button('Акт', () => printCheck(check), { id: `act-checks-${check.id}`, 'aria-label': `Печать акта: ${check.title}` }), deleteButton('checks', check)],
-        check.date ? 'done' : '');
+          fact('Этап', stageTitle(check.stageId)), fact('Проверил', check.by), fact('Заметка', check.note),
+        ], [edit, button('Акт', () => printCheck(check), { id: `act-checks-${check.id}`, 'aria-label': `Печать акта: ${check.title}` })],
+        check.date ? 'done' : '', { badges: [check.date ? core.badge(`Проверено ${showDate(check.date)}`, 'good') : core.badge('Не проверено')] });
       })),
     ];
   }

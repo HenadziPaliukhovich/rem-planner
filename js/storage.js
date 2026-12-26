@@ -27,7 +27,9 @@
   function save(storage, state) {
     const old = storage().getItem(KEY);
     if (old !== null && old.startsWith('{"version":1,') && storage().getItem(V1_KEY) === null) storage().setItem(V1_KEY, old);
-    storage().setItem(KEY, JSON.stringify(state));
+    const text = JSON.stringify(state);
+    storage().setItem(KEY, text);
+    return text;
   }
 
   root.Rem = root.Rem || {};

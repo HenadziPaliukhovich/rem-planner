@@ -2,9 +2,10 @@
 const test = require('node:test');
 const assert = require('node:assert/strict');
 require('../js/model.js');
+require('../js/calc.js');
 require('../js/seeds.js');
 
-const { STAGES, HIDDEN_WORKS, emptyState, parseMoney, checkRecord, parseState } = globalThis.Rem.model;
+const { STAGES, HIDDEN_WORKS, emptyState, blank, parseMoney, checkRecord, parseState } = globalThis.Rem.model;
 
 const task = { id: 't1', title: 'Разметка', stageId: 'zero', assignee: '', due: '2030-05-01', status: 'todo' };
 const item = { id: 'b1', title: 'Бетон', stageId: 'foundation', plan: 100.1, actual: 0, currency: 'BYN' };
@@ -57,12 +58,30 @@ test('новые поля проверяются при импорте', () => {
 });
 
 test('заготовки проходят проверку и не повторяют id', () => {
-  const { SEASONS, orders, ...seeds } = globalThis.Rem.seeds;
+  const { SEASONS, PLAN, typicalPlan, orders, ...seeds } = globalThis.Rem.seeds;
   for (const [kind, items] of Object.entries(seeds)) {
     assert.equal(parse2({ [kind]: items.map((record) => ({ ...record, updated: 1 })) })[kind].length, items.length);
   }
   assert.deepEqual(SEASONS.flatMap(({ months }) => months).sort((a, b) => a - b), [1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12]);
   for (const order of orders) assert.deepEqual(checkRecord('orders', order).errors, {});
+});
+
+test('типовой план: даты идут подряд, ненужный этап пропущен, записи проходят проверку', () => {
+  const { typicalPlan } = globalThis.Rem.seeds;
+  const { changes, end } = typicalPlan({ title: 'Дом', start: '2030-04-01', skip: ['basement'] });
+  const stages = changes.filter(({ kind }) => kind === 'stages').map(({ id, record }) => [id, record]);
+  assert.deepEqual(stages.find(([id]) => id === 'basement')[1], { need: 'no' });
+  const planned = stages.map(([, record]) => record).filter(({ need }) => need === 'yes');
+  assert.equal(planned.length, 9);
+  assert.equal(planned[0].start, '2030-04-01');
+  for (let index = 1; index < planned.length; index += 1) assert.equal(planned[index].start, globalThis.Rem.calc.addDays(planned[index - 1].end, 1));
+  assert.equal(end, planned.at(-1).end);
+  for (const { kind, record } of changes) assert.deepEqual(checkRecord(kind, { ...blank(kind), ...record }).errors, {}, record.title);
+  for (const { record } of changes.filter(({ kind }) => kind === 'tasks')) {
+    const stage = stages.find(([id]) => id === record.stageId)[1];
+    assert.ok(record.start >= stage.start && record.start <= record.due && record.due <= stage.end, record.title);
+  }
+  assert.equal(new Set(changes.map(({ kind, id }) => `${kind}/${id}`)).size, changes.length);
 });
 
 test('негодные файлы отклоняются', () => {
