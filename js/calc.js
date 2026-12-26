@@ -53,7 +53,8 @@
   }
 
   const fromCents = (value) => Math.round(value) / 100;
-  const times = (a, b) => fromCents(a * b * 100);
+  // Половина копейки округляется вверх: 1,005 × 1 в двоичном счёте чуть меньше, поэтому лишние знаки убираем до округления.
+  const times = (a, b) => fromCents(Number((a * b * 100).toPrecision(14)));
   const byId = (list) => new Map(list.map((record) => [record.id, record]));
 
   function addDays(iso, days) {

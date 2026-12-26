@@ -120,10 +120,11 @@
     openDialog(title, [el('p', {}, text)], submitText, onConfirm, { danger: true });
 
   // Записи, на которые можно сослаться из поля: [id, название].
-  function refOptions(field, ownId) {
+  // Уже выбранная остаётся в списке, даже если её тип с тех пор сменили: иначе сохранение молча убрало бы ссылку.
+  function refOptions(field, ownId, value = '') {
     if (field.kind === 'stages') return STAGES.filter(({ id }) => id !== ownId).map(({ id, title }) => [id, title]);
     return source.state()[field.kind]
-      .filter((record) => record.id !== ownId && (!field.types || field.types.includes(record.type)))
+      .filter((record) => record.id !== ownId && (!field.types || field.types.includes(record.type) || record.id === value))
       .map((record) => [record.id, titleOf(field.kind, record).slice(0, 80)]);
   }
 
@@ -246,7 +247,7 @@
     if (field.type === 'files') return filesInput(field, value, props);
     if (field.type === 'refs') return refsInput(field, value, props, ownId);
     if (field.type === 'select' || field.type === 'ref') {
-      const options = field.type === 'select' ? field.options : [['', '—'], ...refOptions(field, ownId)];
+      const options = field.type === 'select' ? field.options : [['', '—'], ...refOptions(field, ownId, value)];
       // Ссылка на удалённую запись показывается как пустая.
       const known = options.some(([key]) => key === value);
       const node = select(options, known ? value : '', props);

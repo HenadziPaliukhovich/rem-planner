@@ -83,12 +83,14 @@
 
   // --- Запись ---
 
-  // Подхватывает запись другой вкладки, если событие о ней ещё не дошло.
+  // Подхватывает запись другой вкладки, если событие о ней ещё не дошло (вкладка могла быть заморожена).
+  // Вызывать перед любой правкой: иначе она затрёт записи той вкладки.
   function adopt() {
     const raw = browserStorage().getItem(storage.KEY);
     if (raw === null || raw === app.storedText) return;
     const fresh = storage.load(browserStorage);
-    if (!fresh.error) Object.assign(app, { state: fresh.state, storedText: fresh.raw });
+    if (fresh.error) throw new Error(`Данные в другой вкладке записаны так, что здесь не читаются: ${fresh.error}. Обновите страницу.`);
+    Object.assign(app, { state: fresh.state, storedText: fresh.raw });
   }
 
   // Новое состояние принимается, только если оно записалось.
@@ -127,6 +129,7 @@
 
   // Отменяет только то, что изменилось между previous и after: правки, пришедшие позже, остаются.
   function undo(previous, after) {
+    adopt();
     const shared = Boolean(meta().epoch);
     const next = { ...app.state };
     const updated = now();
@@ -137,6 +140,9 @@
         if (!shared) next.log = next.log.filter((entry) => entry.id !== id);
         continue;
       }
+      // Запись успели поправить ещё раз: отменять уже нечего.
+      const mine = after[kind].find((item) => item.id === id);
+      if (next[kind].some((item) => item.id === id && item.updated > (mine || change).updated)) continue;
       const was = previous[kind].find((item) => item.id === id);
       const mark = previous.deleted.find((item) => item.kind === kind && item.id === id);
       next.deleted = next.deleted.filter((item) => item.kind !== kind || item.id !== id);
@@ -216,6 +222,7 @@
   // Все изменения проходят одной записью: либо все, либо ни одного.
   // summary — одна строка истории вместо записи о каждом изменении (для заготовок).
   function change(changes, reason = '', summary = '') {
+    adopt();
     const state = { ...app.state };
     const log = [];
     const time = now();
@@ -223,7 +230,9 @@
     let touched = false;
     for (const { kind, id, record, remove } of changes) {
       const before = state[kind].find((item) => item.id === id);
-      const updated = Math.max(time, (before?.updated || 0) + 1);
+      // Удалённая запись, которую вернули, тоже должна быть новее своего удаления.
+      const mark = state.deleted.find((item) => item.kind === kind && item.id === id);
+      const updated = Math.max(time, ((before || mark)?.updated || 0) + 1);
       const note = (action, title, text) => log.push({
         id: newId(), updated, by, kind, record: id, action, title, text, reason,
       });
@@ -234,7 +243,8 @@
         touched = true;
         continue;
       }
-      const full = checkRecord(kind, { ...(before || blank(kind)), ...record }).record;
+      const { record: full, errors } = checkRecord(kind, { ...(before || blank(kind)), ...record });
+      for (const { name, label } of FIELDS[kind]) if (errors[name]) throw new Error(`${label}: ${errors[name]}.`);
       const next = { id, updated, ...applyRules(state, kind, id, before, full) };
       if (before && !changedFields(kind, before, next).length) continue;
       touched = true;
@@ -316,6 +326,7 @@
     recordDialog(FIELDS[kind], title, { ...item, ...preset }, (record, reason) => {
       // Пишем только то, что изменил человек: пока окно было открыто, другие поля могли прийти со второго устройства.
       const edited = FIELDS[kind].filter(({ name }) => JSON.stringify(record[name]) !== JSON.stringify(item[name])).map(({ name }) => [name, record[name]]);
+      adopt();
       const exists = app.state[kind].some(({ id }) => id === item.id);
       save(kind, item.id, exists ? Object.fromEntries(edited) : record, reason);
     }, { askReason: REASON_KINDS.includes(kind), extra: remove });

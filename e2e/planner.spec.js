@@ -288,6 +288,10 @@ test('офлайн: страница открывается без сети', as
   await page.getByLabel('Сумма *').fill('50');
   await save(page);
   await expect(page.locator('#tile-money')).toContainText('50,00 BYN');
+  // В адресе открыт раздел: перезагрузка на нём тоже работает.
+  await open(page, 'expenses');
+  await page.reload();
+  await expect(card(page, 'Песок')).toBeVisible();
   await context.setOffline(false);
 });
 
@@ -389,4 +393,97 @@ test('большой проект: 300 задач и 1500 расходов от�
   // Поиск находит и открывает запись, до которой ещё не долистали.
   await page.goto('./#expenses/expenses/e3');
   await expect(page.locator('#card-expenses-e3')).toBeFocused();
+});
+
+test('замороженная вкладка не затирает записанное в другой', async ({ page, context }) => {
+  const other = await context.newPage();
+  watch(other);
+  // Событие о чужой записи до этой вкладки не доходит.
+  await other.addInitScript(() => window.addEventListener('storage', (event) => event.stopImmediatePropagation(), true));
+  await other.goto(page.url());
+  await quick(page, 'expense');
+  await page.getByLabel('За что *').fill('Песок');
+  await page.getByLabel('Сумма *').fill('50');
+  await save(page);
+  await quick(other, 'expense');
+  await other.getByLabel('За что *').fill('Щебень');
+  await other.getByLabel('Сумма *').fill('70');
+  await save(other);
+  await expect(other.locator('#tile-money')).toContainText('120,00 BYN');
+  await page.reload();
+  await expect(page.locator('#tile-money')).toContainText('120,00 BYN');
+  // Запись, которую эта версия программы не понимает, она не трогает.
+  await page.evaluate(() => localStorage.setItem('rem-planner:data', '{"version":3}'));
+  await quick(other, 'task');
+  await other.getByLabel('Задача *').fill('Поверх');
+  await save(other);
+  await expect(other.getByRole('alert')).toContainText('не читаются');
+  expect(await page.evaluate(() => localStorage.getItem('rem-planner:data'))).toBe('{"version":3}');
+});
+
+test('фото из черновика не удаляется, даже если к нему вернулись через два дня', async ({ page }) => {
+  await quick(page, 'expense');
+  await page.getByLabel('Сумма *').fill('77,5');
+  await page.getByLabel('За что *').fill('Гвозди');
+  await page.getByLabel('Чек, накладная').setInputFiles(await photo(page));
+  await expect(page.locator('.thumb-edit img')).toBeVisible();
+  await page.evaluate(() => new Promise((resolve) => {
+    indexedDB.open('rem-planner').onsuccess = ({ target }) => {
+      const transaction = target.result.transaction('files', 'readwrite');
+      transaction.oncomplete = resolve;
+      transaction.objectStore('files').openCursor().onsuccess = ({ target: { result: cursor } }) => {
+        if (cursor) cursor.update({ ...cursor.value, added: cursor.value.added - 2 * 86400000 });
+      };
+    };
+  }));
+  await page.reload();
+  await page.waitForTimeout(300);
+  expect(await page.evaluate(() => Rem.files.ids())).toHaveLength(1);
+  await page.locator('#draft-continue').click();
+  await save(page);
+  await open(page, 'expenses');
+  await expect(page.locator('.card .thumb img')).toBeVisible();
+});
+
+test('правка записи: выбранный контакт остаётся после смены его типа, пустой файл отклоняется', async ({ page }) => {
+  await page.evaluate(() => {
+    Rem.core.change([{ kind: 'contacts', id: 'c1', record: { title: 'База', type: 'supplier' } }, { kind: 'materials', id: 'm1', record: { title: 'Песок', contactId: 'c1' } }]);
+    Rem.core.change([{ kind: 'contacts', id: 'c1', record: { type: 'worker' } }]);
+  });
+  await open(page, 'materials');
+  await page.locator('#edit-materials-m1').click();
+  await page.getByLabel('Заметка').fill('Мытый');
+  await page.locator('#field-files').setInputFiles({ name: 'chek.pdf', mimeType: 'application/pdf', buffer: Buffer.alloc(0) });
+  await expect(page.getByRole('dialog')).toContainText('файл пустой');
+  await save(page);
+  await expect(card(page, 'Песок')).toContainText('Поставщик: База');
+});
+
+test('запись изменений: возврат новее удаления, отмена не трогает позднюю правку, негодное значение не сохраняется', async ({ page }) => {
+  const result = await page.evaluate(() => {
+    const { core } = Rem;
+    const find = (id) => core.app.state.tasks.find((item) => item.id === id);
+    core.change([{ kind: 'tasks', id: 'a', record: { title: 'Окна' } }]);
+    // Удаление пришло с устройства, часы которого немного спешат.
+    const later = Date.now() + 20000;
+    core.commit({ ...core.app.state, tasks: [], deleted: [{ kind: 'tasks', id: 'a', updated: later }] }, { remote: true });
+    core.change([{ kind: 'tasks', id: 'a', record: { title: 'Окна' } }]);
+    const newer = find('a').updated > later;
+
+    const previous = core.app.state;
+    core.change([{ kind: 'tasks', id: 'a', remove: true }]);
+    const undo = core.undoButton(previous);
+    core.change([{ kind: 'tasks', id: 'a', record: { title: 'Окна, 5 шт.' } }]);
+    undo.click();
+    const title = find('a').title;
+
+    let error = '';
+    try {
+      core.change([{ kind: 'tasks', id: 'a', record: { due: '10000-01-01' } }]);
+    } catch (problem) {
+      error = problem.message;
+    }
+    return { newer, title, error, due: find('a').due };
+  });
+  expect(result).toEqual({ newer: true, title: 'Окна, 5 шт.', error: 'Срок: Неверная дата.', due: '' });
 });

@@ -81,9 +81,10 @@
       now ? el('p', { class: 'log-text' }, core.describe(kind, now, lost) || 'Отличий уже нет.') : null,
       button('Оставить как есть', () => close().then(() => dialog.close(), (error) => core.notify(error.message, true)), { id: 'conflict-keep' }),
     ], 'Вернуть вторую версию', async () => {
-      await close();
       const { id: ignored, updated, ...content } = lost;
+      // Сначала вернуть, потом убрать с сервера: если вернуть не получится, вторая версия не должна пропасть.
       core.change([{ kind, id: record, record: content }], 'Возвращена версия с другого устройства');
+      await close();
     });
   }
 

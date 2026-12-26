@@ -96,6 +96,7 @@
   async function add(file, id) {
     const isPdf = file.type === 'application/pdf';
     if (!isPdf && !file.type.startsWith('image/')) throw new Error(`«${file.name}»: можно добавить только фото или PDF`);
+    if (!file.size) throw new Error(`«${file.name}»: файл пустой`);
     if (isPdf && file.size > MAX_PDF) throw new Error(`«${file.name}»: PDF больше 20 МБ`);
     const blob = isPdf ? file : await compress(file);
     await put(id, blob);
@@ -193,8 +194,8 @@
   }
 
   // Удаляет файлы, на которые больше суток никто не ссылается.
-  async function clean(state) {
-    const used = new Set(refsOf(state).map((file) => file.id));
+  async function clean(state, reserved = []) {
+    const used = new Set([...refsOf(state), ...reserved].map((file) => file.id));
     const limit = Date.now() - KEEP_UNUSED_MS;
     await run('readwrite', (store) => {
       store.openCursor().onsuccess = (event) => {
