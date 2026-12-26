@@ -129,6 +129,7 @@
           ['Останется ваша более поздняя версия', report.kept]].flatMap(([title, list]) => [el('dt', {}, title), el('dd', {}, names(list))]))),
     ], 'Импортировать', async () => {
       await files.putMissing(attached);
+      if (!locked) core.adopt();
       const previous = app.state;
       // Слияние считается заново: пока окно открыто, данные могли измениться в другой вкладке.
       const mergeNow = !locked && mergeInput.checked;
@@ -224,6 +225,7 @@
       if (erase.checked) {
         core.saveMeta({ epoch: '', cursor: 0, dirty: {}, conflicts: [], last: 0 });
         core.commit(emptyState(), { remote: true });
+        root.localStorage.removeItem(root.Rem.storage.V1_KEY);
         core.dropDraft();
         await files.wipe();
       }

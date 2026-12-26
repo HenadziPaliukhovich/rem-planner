@@ -36,6 +36,8 @@
       throw new ApiError(0, 'Нет связи с сервером');
     }
     const data = await response.json().catch(() => ({}));
+    // Так отвечает прокси, пока сам сервер остановлен или обновляется.
+    if ([502, 503, 504].includes(response.status)) throw new ApiError(0, 'Нет связи с сервером');
     throw new ApiError(response.status, data.error || `Сервер ответил ошибкой ${response.status}`, data);
   }
 
@@ -52,6 +54,13 @@
   // --- Записи ---
 
   const allKeys = (state) => Object.fromEntries(changesBetween(emptyState(), state).map((change) => [keyOf(change), null]));
+
+  // Другая база: сверяем всё заново. Неотправленные правки идут первыми и помнят основу, чтобы расхождение было видно.
+  function startOver(epoch) {
+    core.adopt();
+    const { dirty } = meta();
+    saveMeta({ epoch, cursor: 0, dirty: { ...dirty, ...allKeys(app.state), ...dirty } });
+  }
 
   function lookup(state) {
     const index = new Map(state.deleted.map((mark) => [`${mark.kind}/${mark.id}`, { ...mark, deleted: true }]));
@@ -88,6 +97,7 @@
   }
 
   function nextBatch() {
+    core.adopt();
     const { dirty } = meta();
     const index = lookup(app.state);
     const changes = [];
@@ -117,7 +127,8 @@
       const mine = before.get(key);
       // Пока запрос шёл, запись могли поправить ещё раз — тогда она остаётся в очереди.
       if (!mine || timeOf(mine) === timeOf(change)) delete dirty[key];
-      else dirty[key] = timeOf(arrived.get(key) || change);
+      // Если на сервере победила чужая версия, человек её не видел: прежняя основа (base) даст заметить расхождение.
+      else dirty[key] = arrived.has(key) ? change.base : timeOf(change);
     }
     // Сначала данные, потом отметка о них: после сбоя между двумя записями обмен просто повторится.
     if (data.changes.length) core.commit(merge(app.state, incoming).state, { remote: true });
@@ -141,8 +152,7 @@
         }
         if (error.data?.epoch && !restarted) {
           restarted = true;
-          core.adopt();
-          saveMeta({ epoch: error.data.epoch, cursor: 0, dirty: allKeys(app.state) });
+          startOver(error.data.epoch);
           continue;
         }
         throw error;
@@ -170,11 +180,19 @@
   async function sendFiles(wanted) {
     const have = new Set(await files.ids());
     const queue = wanted.filter((id) => have.has(id));
+    let refused = null;
     for (const [index, id] of queue.entries()) {
       setStatus('busy', '', queue.length - index);
       const blob = await files.local(id);
-      if (blob) await api('PUT', `files/${id}`, { blob, timeout: 300000 });
+      try {
+        if (blob) await api('PUT', `files/${id}`, { blob, timeout: 300000 });
+      } catch (error) {
+        // Один негодный файл не должен задерживать остальные.
+        if (error.status < 400 || error.status === 401 || error.status >= 500) throw error;
+        refused ||= error;
+      }
     }
+    if (refused) throw refused;
     return queue.length;
   }
 
@@ -250,7 +268,8 @@
         saveMeta({ epoch: '', dirty: {} });
         core.commit(emptyState(), { remote: true });
       }
-      saveMeta({ epoch: session.epoch, cursor: 0, dirty: allKeys(app.state), conflicts: [] });
+      startOver(session.epoch);
+      saveMeta({ conflicts: [] });
     }
     saveMeta({ user });
     setStatus('busy');

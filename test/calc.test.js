@@ -143,6 +143,11 @@ test('деньги по наряду', () => {
   assert.deepEqual([total, paid, rest, other.length], [125, 25, 100, 1]);
 });
 
+test('половина копейки округляется вверх', () => {
+  const need = (qty, price) => calc.materialNeed({ qty, bought: 0, price }).amount;
+  assert.deepEqual([need(1.005, 1), need(1.115, 3), need(0.145, 10), need(12345.678, 9999.99)], [1.01, 3.35, 1.45, 123456656.54]);
+});
+
 test('сроки собираются из всех разделов и не включают выполненное', () => {
   const state = project({
     tasks: [make('tasks', 't', { due: '2030-03-01' }), make('tasks', 'x', { due: '2030-03-01', status: 'done' })],

@@ -230,5 +230,7 @@
   sync.onStatus(renderSync);
   route();
   sync.start();
-  if (!app.loadError) root.Rem.files.clean(app.state).catch(() => {});
+  // Фото из черновика и из второй версии записи, которую правили оба, ещё могут понадобиться.
+  const reserved = [core.draft()?.record, ...(core.meta().conflicts || []).map(({ lost }) => lost)].flatMap((record) => record?.files || []);
+  if (!app.loadError) root.Rem.files.clean(app.state, reserved).catch(() => {});
 })(globalThis);
