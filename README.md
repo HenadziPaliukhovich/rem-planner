@@ -42,6 +42,22 @@ docker compose exec app node server/cli.js user add Павел
 | Проект одним файлом | `docker compose exec app node server/cli.js export /backups/project.json` |
 | Все команды | `docker compose exec app node server/cli.js` |
 
+### Без домена, только для своих устройств
+
+Поставьте [Tailscale](https://tailscale.com) на компьютер, где работает сервер, и на телефоны. В `.env`:
+
+```bash
+COMPOSE_FILE=compose.yml:compose.tailscale.yml
+DOMAIN=имя-компьютера.ваша-сеть.ts.net
+```
+
+```bash
+docker compose up -d --build
+tailscale serve --bg --https=443 http://127.0.0.1:8080
+```
+
+Программа откроется по адресу из `DOMAIN`, в том числе вне дома. Порты наружу открывать не нужно.
+
 ### Копии и восстановление
 
 Сервер сохраняет копию раз в сутки и держит 14 последних и 6 месячных. По умолчанию копии лежат на том же диске: от поломки диска они не спасут, поэтому задайте в `.env` папку на другом диске (`BACKUP_PATH`) или регулярно забирайте их: `docker compose cp app:/backups ./backups`.
