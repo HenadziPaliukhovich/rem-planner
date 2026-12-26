@@ -236,6 +236,7 @@ test('телефон спешит на сутки: побеждает правк
   await anna.getByRole('button', { name: /Правили оба: Окна/ }).click();
   await expect(dialog(anna)).toContainText('Исполнитель: Позже → Раньше');
   await save(anna, 'Вернуть вторую версию');
+  await expect(dialog(anna)).toHaveCount(0);
   await synced(anna);
   await syncNow(pavel);
   await expect(card(pavel, 'Окна')).toContainText('Раньше');
