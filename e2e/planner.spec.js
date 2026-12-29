@@ -487,3 +487,122 @@ test('запись изменений: возврат новее удалени�
   });
   expect(result).toEqual({ newer: true, title: 'Окна, 5 шт.', error: 'Срок: Неверная дата.', due: '' });
 });
+
+test('форма с введённым не закрывается без вопроса: второй Esc, закрытая камера', async ({ page }) => {
+  let asked = 0;
+  page.on('dialog', (question) => {
+    asked += 1;
+    question.dismiss();
+  });
+  await quick(page, 'expense');
+  // Камеру закрыли без снимка: событие cancel приходит от поля файла и всплывает.
+  const refuse = () => page.locator('#field-files').evaluate((input) => input.dispatchEvent(new Event('cancel', { bubbles: true })));
+  await refuse();
+  await expect(page.getByLabel('Сумма *')).toBeVisible();
+  await page.getByLabel('За что *').pressSequentially('Гвозди');
+  await refuse();
+  expect(asked).toBe(0);
+  for (let index = 0; index < 4; index += 1) {
+    await page.keyboard.press('Escape');
+    await expect.poll(() => asked).toBe(index + 1);
+  }
+  await expect(page.getByLabel('За что *')).toHaveValue('Гвозди');
+  page.removeAllListeners('dialog');
+  page.on('dialog', (question) => question.accept());
+  await page.keyboard.press('Escape');
+  await expect(page.getByRole('dialog')).toHaveCount(0);
+  await expect(page.locator('#draft-continue')).toHaveCount(0);
+});
+
+test('год из двух цифр не принимается', async ({ page }) => {
+  await page.locator('#start-plan').click();
+  await page.locator('#plan-start').fill('0026-03-01');
+  await save(page, 'Создать план');
+  await expect(page.getByRole('alert')).toContainText('Укажите дату начала');
+  await save(page, 'Отмена');
+  await quick(page, 'expense');
+  await page.getByLabel('За что *').fill('Гвозди');
+  await page.getByLabel('Сумма *').fill('5');
+  await page.getByLabel('Дата *').fill('0026-12-12');
+  await save(page);
+  await expect(page.locator('#error-date')).toContainText('Неверная дата');
+  await page.getByLabel('Дата *').fill('2026-12-12');
+  await save(page);
+  await expect(page.getByRole('dialog')).toHaveCount(0);
+});
+
+test('отмена замены возвращает записи, которых не было в файле, и историю', async ({ page }) => {
+  await page.evaluate(() => Rem.core.change([{ kind: 'tasks', id: 'theirs', record: { title: 'Чужая' } }]));
+  const file = await exportFile(page);
+  await page.evaluate(() => {
+    localStorage.clear();
+    location.reload();
+  });
+  await page.waitForFunction(() => window.Rem?.core?.app.state.tasks.length === 0);
+  await page.evaluate(() => {
+    Rem.core.change([{ kind: 'contacts', id: 'mine', record: { title: 'Мой прораб' } }, { kind: 'stages', id: 'roof', record: { note: 'Металл' } },
+      { kind: 'tasks', id: 'gone', record: { title: 'Лишняя' } }]);
+    Rem.core.change([{ kind: 'tasks', id: 'gone', remove: true }]);
+  });
+  const content = () => page.evaluate(() => {
+    const data = JSON.parse(localStorage.getItem('rem-planner:data'));
+    for (const value of Object.values(data)) if (Array.isArray(value)) value.sort((a, b) => (a.id < b.id ? -1 : 1));
+    return data;
+  });
+  const before = await content();
+  await importFile(page, file, 'replace');
+  expect((await content()).contacts).toEqual([]);
+  await page.locator('#undo').click();
+  await expect(page.locator('#notice')).toContainText('Отменено');
+  expect(await content()).toEqual(before);
+});
+
+test('наряд вернули из «Принят» в работу: даты приёмки больше нет', async ({ page }) => {
+  await page.evaluate(() => Rem.core.change([{ kind: 'orders', id: 'o1', record: { title: 'Кладка' } }]));
+  await open(page, 'orders');
+  await page.getByLabel('Статус: Кладка').selectOption('accepted');
+  await expect(card(page, 'Кладка')).toContainText('Принят:');
+  await page.getByLabel('Статус: Кладка').selectOption('doing');
+  await expect(card(page, 'Кладка')).not.toContainText('Принят:');
+  await open(page, 'report');
+  await expect(page.locator('main')).not.toContainText('Принят наряд');
+});
+
+test('печать всего проекта не зависит от отбора, открытого этажа и слоёв', async ({ page }) => {
+  await page.evaluate(() => {
+    window.print = () => { document.body.dataset.printed = 'yes'; };
+    Rem.core.change([
+      { kind: 'expenses', id: 'e1', record: { title: 'Блоки', date: day(), amount: 5 } },
+      { kind: 'expenses', id: 'e2', record: { title: 'Кладка', date: day(), amount: 7, category: 'works' } },
+      { kind: 'rooms', id: 'r1', record: { title: 'Кухня', w: 4, h: 3 } }, { kind: 'rooms', id: 'r2', record: { title: 'Спальня', floor: '2', w: 4, h: 3 } },
+      { kind: 'marks', id: 'k1', record: { type: 'window', title: 'Окно на юг', w: 1 } },
+    ]);
+    function day() { return Rem.core.today(); }
+  });
+  await open(page, 'plan');
+  await page.locator('#layer-openings').uncheck();
+  await open(page, 'expenses');
+  await page.locator('#filter-expenses-category').selectOption('works');
+  await expect(page.locator('.card')).toHaveCount(1);
+  if (isPhone()) {
+    await page.locator('#bar-more').click();
+    await page.locator('#menu-print').click();
+  } else await page.locator('#print').click();
+  await page.locator('#print-all').check();
+  await save(page, 'Печать');
+  await expect(page.locator('body')).toHaveAttribute('data-printed', 'yes');
+  await expect(page.locator('section#expenses .card')).toHaveCount(2);
+  await expect(page.locator('section#plan svg.plan')).toHaveCount(2);
+  for (const text of ['Кухня', 'Спальня', 'Окно на юг']) await expect(page.locator('section#plan')).toContainText(text);
+});
+
+test('поиск по сумме с копейками, длинное имя контакта не растягивает страницу', async ({ page }) => {
+  await page.evaluate(() => Rem.core.change([{ kind: 'contacts', id: 'c1', record: { title: 'Общество с ограниченной ответственностью '.repeat(4) } },
+    { kind: 'expenses', id: 'e1', record: { title: 'Блоки', date: Rem.core.today(), amount: 1200.5, contactId: 'c1' } }]));
+  await open(page, 'expenses');
+  expect(await page.evaluate(() => document.documentElement.scrollWidth - document.documentElement.clientWidth)).toBeLessThanOrEqual(0);
+  for (const query of ['1200,50', '1 200,50', '1200,5']) {
+    await page.locator('#search').fill(query);
+    await expect(page.locator('main')).toContainText('Найдено: 1');
+  }
+});

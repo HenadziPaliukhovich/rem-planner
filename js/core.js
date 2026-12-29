@@ -2,7 +2,7 @@
 (function (root) {
   'use strict';
 
-  const { STAGES, FIELDS, isFixed, blank, checkRecord, stageTitle, optionsOf, optionTitle, titleOf } = root.Rem.model;
+  const { STAGES, KINDS, FIELDS, isFixed, blank, checkRecord, stageTitle, optionsOf, optionTitle, titleOf } = root.Rem.model;
   const calc = root.Rem.calc;
   const { trimLog, changesBetween, keyOf } = root.Rem.merge;
   const ui = root.Rem.ui;
@@ -127,6 +127,24 @@
     root.navigator.storage?.persist?.().catch(() => {});
   }
 
+  // «Заменить» при импорте убирает записи без отметок об удалении: возвращаем то, чего после замены не стало.
+  function restoreReplaced(previous, after, next) {
+    const marks = new Set(after.deleted.map((mark) => `${mark.kind}/${mark.id}`));
+    for (const kind of KINDS) {
+      if (previous[kind] === after[kind]) continue;
+      const left = new Set(after[kind].filter(({ updated }) => updated > 0).map(({ id }) => id));
+      const current = new Map(next[kind].map((record) => [record.id, record]));
+      for (const record of previous[kind]) {
+        if (record.updated > 0 && !left.has(record.id) && !marks.has(`${kind}/${record.id}`) && !current.get(record.id)?.updated) current.set(record.id, record);
+      }
+      next[kind] = [...current.values()];
+    }
+    next.log = trimLog(next.log);
+    const known = new Set(next.deleted.map((mark) => `${mark.kind}/${mark.id}`));
+    next.deleted = [...next.deleted, ...previous.deleted.filter((mark) => !known.has(`${mark.kind}/${mark.id}`)
+      && !next[mark.kind].some(({ id }) => id === mark.id))];
+  }
+
   // Отменяет только то, что изменилось между previous и after: правки, пришедшие позже, остаются.
   function undo(previous, after) {
     adopt();
@@ -155,6 +173,7 @@
       if (!was && shared) next.deleted = [...next.deleted, { kind, id, updated: time }];
       else if (mark && !was) next.deleted = [...next.deleted, mark];
     }
+    if (!shared) restoreReplaced(previous, after, next);
     commit(next);
   }
 
@@ -214,7 +233,10 @@
       if (next.status !== 'done') next.doneOn = '';
       else if (before?.status !== 'done') next.doneOn = today();
     }
-    if (kind === 'orders' && next.status === 'accepted' && !next.accepted) next.accepted = today();
+    if (kind === 'orders') {
+      if (next.status === 'accepted') next.accepted ||= today();
+      else if (before?.status === 'accepted' && !changed('accepted')) next.accepted = '';
+    }
     return next;
   }
 
@@ -444,6 +466,8 @@
   }
 
   function filtered(name, list) {
+    // В печати всего проекта отбор, оставшийся на экране, незаметно выбросил бы записи.
+    if (app.printing === 'all') return list;
     const chosen = Object.entries(app.filters[name] || {}).filter(([, value]) => value !== '*');
     return list.filter((item) => chosen.every(([field, value]) => item[field] === value));
   }

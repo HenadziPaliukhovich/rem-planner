@@ -227,7 +227,15 @@
     navigator.serviceWorker.register('sw.js').catch(() => {});
   }
 
-  sync.onStatus(renderSync);
+  // В разделе «Данные» состояние обмена описано подробно: оно не должно расходиться с шапкой.
+  let settled = sync.status.phase;
+  sync.onStatus(() => {
+    renderSync();
+    const { phase } = sync.status;
+    if (phase === 'busy' || phase === settled) return;
+    settled = phase;
+    if (activeTab === 'data' && !searchInput.value) refresh();
+  });
   route();
   sync.start();
   // Фото из черновика и из второй версии записи, которую правили оба, ещё могут понадобиться.
