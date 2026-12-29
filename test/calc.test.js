@@ -170,3 +170,13 @@ test('размеры помещения и калькуляторы', () => {
   // Ограничивает грузоподъёмность, а не объём кузова.
   assert.deepEqual(run('trucks', { volume: 20, density: 1.6, body: 20, load: 10 }).map((item) => item.value), [32, 4]);
 });
+
+test('куплено не полностью: остаток есть в плане платежей и в сроках', () => {
+  const state = project({ materials: [
+    make('materials', 'part', { qty: 340, bought: 100, price: 5, due: '2030-01-01', status: 'stock' }),
+    make('materials', 'all', { qty: 10, bought: 10, price: 5, due: '2030-01-01', status: 'stock' }),
+    make('materials', 'own', { qty: 10, price: 5, due: '2030-01-01', status: 'stock' }),
+  ] });
+  assert.deepEqual(calc.cashPlan(state).map(({ id, amount }) => [id, amount]), [['part', 1200]]);
+  assert.deepEqual(calc.deadlines(state).map(({ id }) => id), ['part']);
+});

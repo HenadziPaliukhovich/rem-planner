@@ -341,7 +341,8 @@ dd summary { padding: 4px 0; }
 .pairs dd { margin: 0; }
 
 .filters { display: flex; flex-wrap: wrap; gap: 8px 16px; align-items: center; margin-bottom: 12px; }
-.filters select { max-width: 100%; }
+.filters label { min-width: 0; }
+.filters select { max-width: min(100%, 320px); }
 .grid { display: grid; grid-template-columns: repeat(auto-fill, minmax(220px, 1fr)); gap: 0 16px; }
 .grid .field { align-content: end; }
 
@@ -369,7 +370,7 @@ dd summary { padding: 4px 0; }
 
 .gantt { margin-bottom: 16px; padding: 12px; border: 1px solid var(--line); border-radius: 12px; background: var(--surface); }
 .gantt-head { position: relative; height: 24px; margin-left: 240px; }
-.gantt-head span { position: absolute; color: var(--muted); font-size: 0.75rem; }
+.gantt-head span { position: absolute; white-space: nowrap; color: var(--muted); font-size: 0.75rem; }
 .gantt-row { display: grid; grid-template-columns: 232px 1fr; gap: 8px; align-items: center; padding: 4px 0; border-top: 1px solid var(--line); }
 .gantt-label .muted { display: block; font-size: 0.8125rem; }
 .gantt-track { position: relative; height: 36px; }
@@ -477,7 +478,7 @@ dialog::backdrop { background: rgb(0 0 0 / 50%); }
   #sheet p { white-space: pre-line; }
   .signature { margin-top: 28px; break-inside: avoid; }
   .card, tr { break-inside: avoid; }
-  h2, summary { break-after: avoid; }
+  h2, h3, summary { break-after: avoid; }
   .badge { padding: 0; }
   .actions select { min-height: 0; padding: 0 4px; border: 0; appearance: none; }
 }

@@ -137,7 +137,7 @@
       caption ? label(w / 2, type.sign || h < 0.5 ? h + 0.18 : h / 2, 0.22, caption, { fill: color }) : null);
   }
 
-  function drawing(rooms, marks) {
+  function drawing(rooms, marks, floor = view.floor) {
     const all = [...rooms, ...marks];
     const right = Math.max(8, ...all.map((item) => item.x + item.w)) + 1;
     const bottom = Math.max(6, ...all.map((item) => item.y + item.h)) + 1;
@@ -146,7 +146,7 @@
     const height = Math.min(200, bottom);
     for (let x = 0; x <= width; x += 1) grid.push(svg('line', { x1: x, x2: x, y1: 0, y2: height, stroke: '#d8d2ca', 'stroke-width': x % 5 ? 0.01 : 0.03 }));
     for (let y = 0; y <= height; y += 1) grid.push(svg('line', { x1: 0, x2: width, y1: y, y2: y, stroke: '#d8d2ca', 'stroke-width': y % 5 ? 0.01 : 0.03 }));
-    return svg('svg', { id: 'plan-svg', class: `plan ${view.moving ? 'moving' : ''}`, xmlns: 'http://www.w3.org/2000/svg', viewBox: `-0.2 -0.2 ${right + 0.2} ${bottom + 0.2}`, role: 'group', 'aria-label': `План, этаж ${view.floor}` },
+    return svg('svg', { id: 'plan-svg', class: `plan ${view.moving ? 'moving' : ''}`, xmlns: 'http://www.w3.org/2000/svg', viewBox: `-0.2 -0.2 ${right + 0.2} ${bottom + 0.2}`, role: 'group', 'aria-label': `План, этаж ${floor}` },
       svg('rect', { x: -0.2, y: -0.2, width: right + 0.2, height: bottom + 0.2, fill: '#faf8f5' }),
       ...grid, ...rooms.map(roomShape), ...marks.map(markShape));
   }
@@ -179,6 +179,20 @@
     return el('label', { class: 'check' }, box, 'Двигать предметы, потянув за них');
   }
 
+  // В печати всего проекта — каждый этаж и все слои, а не только то, что открыто на экране.
+  function printedPlan(floors) {
+    const { rooms, marks } = app.state;
+    const noSize = rooms.filter((room) => !(room.w && room.h));
+    return [
+      ...floors.flatMap((floor) => [floors.length > 1 ? el('h3', {}, `Этаж ${floor}`) : null,
+        el('div', { class: 'plan-box' }, drawing(rooms.filter((room) => room.floor === floor && room.w && room.h), marks.filter((mark) => mark.floor === floor), floor))]),
+      noSize.length ? el('p', { class: 'muted' }, `Без размеров, поэтому не на плане: ${noSize.map((room) => room.title).join(', ')}.`) : null,
+      marks.length ? el('h3', {}, 'Элементы') : null,
+      cards(marks.map((mark) => el('li', { class: 'card' }, el('div', { class: 'card-body' }, el('p', { class: 'card-title' }, titleOf('marks', mark)),
+        floors.length > 1 ? fact('Этаж', mark.floor) : null, fact('Дефект', core.refTitle('defects', mark.defectId)))))),
+    ];
+  }
+
   function renderPlan() {
     const { state } = app;
     const floors = [...new Set([...state.rooms, ...state.marks].map((item) => item.floor))].sort((a, b) => a.localeCompare(b, 'ru', { numeric: true }));
@@ -189,6 +203,7 @@
     const noSize = state.rooms.filter((room) => here(room) && !(room.w && room.h));
     const marks = state.marks.filter(here);
     const visible = marks.filter((mark) => !view.hidden.has(layerOf(mark)));
+    if (app.printing === 'all' && floors.length) return printedPlan(floors);
     const add = select([['', 'Добавить элемент…'], ...MARKS.map(({ id, title }) => [id, title])], '', {
       id: 'add-marks', 'aria-label': 'Добавить элемент на план',
       onchange: () => {

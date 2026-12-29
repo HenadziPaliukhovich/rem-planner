@@ -160,7 +160,7 @@
         return [core.showMonth(month), showSums(calc.sumByCurrency(part, CURRENCIES)), showSums(total),
           byn === null ? 'нет курса' : showMoney(byn)];
       })) : core.blankState('money', 'Платежей пока нет', 'Запланируйте авансы и расчёты: будет видно, сколько денег нужно к какому месяцу.'),
-      empty('Материалы со статусом «Нужно купить», количеством и ценой попадают сюда сами.'),
+      empty('Материалы, которые ещё не куплены или куплены не полностью, попадают сюда сами, если указаны количество и цена.'),
       cards(list.map((item) => card('payments', item, [
         fact('К дате', item.due && showDate(item.due)),
         fact('Кому', refTitle('contacts', item.contactId)),
