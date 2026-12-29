@@ -269,7 +269,7 @@
         el('dt', {}, 'Копия на сервере'), el('dd', { class: backup && backup < Date.now() - 2 * 86400000 ? 'over' : '' }, backup ? showMoment(backup) : 'ещё не было')),
       minutes >= 2 ? el('p', { class: 'over' }, `Часы на этом устройстве ${offset < 0 ? 'спешат' : 'отстают'} примерно на ${minutes} мин. Порядок правок программа учла, но сроки и даты записей зависят от часов: проверьте их.`) : null,
       el('label', { class: 'check' }, keepAll, el('span', {}, 'Держать все фото на этом устройстве', el('span', { class: 'muted block' }, 'Иначе фото со второго устройства загружаются, когда вы их открываете'))),
-      row(phase === 'login' ? button('Войти', login, { id: 'login', class: 'primary' }) : button('Обменяться сейчас', () => sync.run(), { id: 'sync-now', class: 'primary' }),
+      row(phase === 'login' ? button('Войти', login, { id: 'login', class: 'primary' }) : button('Обменяться сейчас', () => sync.run().then(app.refresh), { id: 'sync-now', class: 'primary' }),
         button('Сменить пароль', changePassword, { id: 'change-password' }),
         button('Выйти на других устройствах', () => confirmDialog('Выйти на других устройствах?', 'Пригодится, если телефон потерян. Записи на нём останутся, но новых он не получит. Если пароль могли узнать, смените и его.', 'Выйти на других', async () => {
           const { closed } = await sync.api('POST', 'logout-others');

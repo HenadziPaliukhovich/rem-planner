@@ -101,11 +101,23 @@
     ...body,
     problem,
     el('div', { class: 'actions dialog-actions' }, submit || null, button(submit ? 'Отмена' : 'Закрыть', cancel), extra));
+    // Второй подряд Esc или «Назад» на телефоне браузер запретить не даёт: окно закроется, даже если есть ввод.
+    let forced = false;
     dialog.addEventListener('cancel', (event) => {
+      // Такое же событие приходит от поля файла, когда камеру или выбор файла закрыли без снимка.
+      if (event.target !== dialog) return;
+      forced = !event.cancelable;
+      if (forced) return;
       event.preventDefault();
       cancel();
     });
     dialog.addEventListener('close', () => {
+      if (forced && isDirty()) {
+        forced = false;
+        dialog.showModal();
+        cancel();
+        return;
+      }
       dialog.remove();
       onClose();
       if (openerId) document.getElementById(openerId)?.focus();
@@ -261,7 +273,7 @@
     const byType = {
       text: { type: field.input || 'text', maxlength: maxLength(field), list: field.list && `list-${field.name}` },
       url: { type: 'url', maxlength: maxLength(field), placeholder: 'https://' },
-      date: { type: 'date', max: '9999-12-31' },
+      date: { type: 'date', min: '1900-01-01', max: '9999-12-31' },
       money: { type: 'text', inputmode: 'decimal', placeholder: '0,00' },
       number: { type: 'text', inputmode: 'decimal', placeholder: '0' },
       rate: { type: 'text', inputmode: 'decimal', placeholder: 'не задан' },
@@ -279,8 +291,8 @@
         if (field.type === 'money') return parseMoney(input.value);
         if (field.type === 'number' || field.type === 'rate') return parseNumber(input.value);
         if (field.type === 'percent') return input.value.trim() === '' ? null : parseNumber(input.value);
-        // Недописанная дата даёт пустое value, поэтому отличаем её от очищенной.
-        return input.validity.badInput ? 'invalid' : input.value;
+        // Недописанная дата даёт пустое value, поэтому отличаем её от очищенной. Год «26» браузер понимает как 0026.
+        return input.validity.badInput || input.validity.rangeUnderflow ? 'invalid' : input.value;
       },
     };
   }

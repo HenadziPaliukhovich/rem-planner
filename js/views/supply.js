@@ -25,8 +25,11 @@
       qty: need.qty, date: today(), amount: need.amount, currency: item.currency, budgetId: '', contactId: item.contactId, files: [], status: 'stock',
     }, ({ qty, status, ...expense }) => {
       if (!qty) throw new Error('Укажите, сколько куплено.');
+      // Пока окно было открыто, покупку мог записать и второй человек.
+      core.adopt();
+      const { bought } = app.state.materials.find(({ id }) => id === item.id) || item;
       core.change([
-        { kind: 'materials', id: item.id, record: { bought: Math.round((item.bought + qty) * 1000) / 1000, status } },
+        { kind: 'materials', id: item.id, record: { bought: Math.round((bought + qty) * 1000) / 1000, status } },
         { kind: 'expenses', id: core.newId(), record: { ...expense, title: `${item.title}, ${showNumber(qty)} ${item.unit}`.slice(0, 200), category: 'materials', stageId: item.stageId } },
       ]);
     }, { submitText: 'Записать покупку', intro: 'Сумма попадёт в расходы, количество — в «Куплено».' });
@@ -69,7 +72,7 @@
           core.link(item.link, 'Открыть товар'),
         ], [statusSelect('materials', item), button('Купить', () => buy(item), { id: `buy-${item.id}`, class: more ? 'primary' : '' }),
           editButton('materials', item, 'Изменить материал')],
-        over || rest < 0 || (['need', 'ordered', 'transit'].includes(item.status) && item.due && item.due < today()) ? 'overdue' : item.status === 'used' ? 'done' : '');
+        over || rest < 0 || ((calc.isToBuy(item) || ['ordered', 'transit'].includes(item.status)) && item.due && item.due < today()) ? 'overdue' : item.status === 'used' ? 'done' : '');
       })),
     ];
   }

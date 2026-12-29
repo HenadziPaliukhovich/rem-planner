@@ -62,7 +62,13 @@ async function users(store, [action, name]) {
 // Формат тот же, что у «Полной копии» в программе.
 function exportProject(store, path) {
   if (!path) throw new Error('Укажите имя файла');
-  const out = fs.openSync(path, 'wx', 0o600);
+  let out;
+  try {
+    out = fs.openSync(path, 'wx', 0o600);
+  } catch (error) {
+    throw new Error(error.code === 'EEXIST' ? `Файл ${path} уже есть: укажите другое имя или удалите его`
+      : `Не удалось создать ${path}: ${error.code === 'ENOENT' ? 'нет такой папки' : `нет доступа (${error.code})`}`);
+  }
   const state = store.state();
   fs.writeSync(out, `${JSON.stringify(state).slice(0, -1)},"files":{`);
   let count = 0;

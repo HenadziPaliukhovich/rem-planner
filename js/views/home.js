@@ -104,7 +104,7 @@
 
   function createPlan() {
     const title = el('input', { type: 'text', id: 'plan-title', maxlength: 200, placeholder: 'Например: Дом у леса' });
-    const start = el('input', { type: 'date', id: 'plan-start', max: '9999-12-31' });
+    const start = el('input', { type: 'date', id: 'plan-start', min: '1900-01-01', max: '9999-12-31' });
     start.value = today();
     const boxes = seeds.PLAN.map(([id, days]) => {
       const box = el('input', { type: 'checkbox', value: id });
@@ -113,7 +113,7 @@
     });
     const read = () => seeds.typicalPlan({ title: title.value.trim(), start: start.value, skip: boxes.filter(([box]) => !box.checked).map(([box]) => box.value) });
     const result = el('p', { class: 'muted', role: 'status' });
-    const show = () => { result.textContent = start.value ? `Ориентировочное окончание: ${showDate(read().end)}.` : 'Укажите дату начала.'; };
+    const show = () => { result.textContent = start.value && start.validity.valid ? `Ориентировочное окончание: ${showDate(read().end)}.` : 'Укажите дату начала.'; };
     const dialog = openDialog('Типовой план дома', [
       el('p', { class: 'muted' }, 'Появятся этапы с датами, задачи по порядку, критерии приёмки, список документов, статьи бюджета без сумм и чек-листы. Всё можно поправить.'),
       el('div', { class: 'field' }, el('label', { for: 'plan-title' }, 'Название проекта'), title),
@@ -121,7 +121,7 @@
       el('fieldset', {}, el('legend', {}, 'Какие этапы нужны'), ...boxes.map(([, label]) => label)), result,
       el('p', { class: 'muted' }, 'Сроки — ориентир для дома из блоков. Сверьте их с проектом, погодой и бригадами.'),
     ], 'Создать план', () => {
-      if (!start.value) throw new Error('Укажите дату начала.');
+      if (!start.value || !start.validity.valid) throw new Error('Укажите дату начала.');
       core.change(read().changes, '', 'Типовой план дома');
       core.notify('План готов. Проверьте даты этапов в разделе «Сроки».');
       root.scrollTo(0, 0);
@@ -248,6 +248,8 @@
         if (field.type === 'select') return core.optionTitle(kind, field.name, value);
         if (field.type === 'ref') return core.refTitle(field.kind, value);
         if (field.type === 'files') return value.map((file) => file.name).join(' ');
+        // Сумму ищут так, как видят её на экране: «1200,50» и «1 200,50».
+        if (field.type === 'money') return `${String(value).replace('.', ',')}\n${value.toFixed(2).replace('.', ',')}\n${core.showMoney(value)}`;
         if (field.type === 'date') return value && showDate(value);
         return Array.isArray(value) || value === null ? '' : String(value).replace('.', ',');
       })].join('\n').toLocaleLowerCase('ru');

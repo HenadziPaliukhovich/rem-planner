@@ -510,3 +510,38 @@ test('вторую версию вернуть нельзя: она не про�
   await expect(dialog(anna)).toContainText('Сначала завершите: Арматура');
   expect(removed).toBe(0);
 });
+
+test('двое покупают один материал: обе покупки складываются', async ({ browser }) => {
+  const anna = await device(browser, LAPTOP, { user: 'Анна' });
+  await synced(anna);
+  await anna.evaluate(() => Rem.core.change([{ kind: 'materials', id: 'm1', record: { title: 'Блоки', qty: 200, price: 5 } }]));
+  await syncNow(anna);
+  const pavel = await device(browser, PHONE, { user: 'Павел' });
+  await synced(pavel);
+  const buy = async (page, count) => {
+    await page.locator('#field-qty').fill(count);
+    await save(page, 'Записать покупку');
+  };
+  for (const page of [anna, pavel]) {
+    await goto(page, 'materials');
+    await page.locator('#buy-m1').click();
+  }
+  await buy(anna, '40');
+  await syncNow(anna);
+  await syncNow(pavel);
+  await buy(pavel, '60');
+  await syncNow(pavel);
+  await syncNow(anna);
+  await expect(card(anna, 'Блоки')).toContainText('200 / 100 / 0 шт.');
+});
+
+test('раздел «Данные» сам показывает, что сеанс закрыт', async ({ browser }) => {
+  const anna = await device(browser, LAPTOP, { user: 'Анна' });
+  await synced(anna);
+  await goto(anna, 'data');
+  await expect(anna.locator('#sync-now')).toBeVisible();
+  server.cli('user', 'logout', 'Анна');
+  await anna.locator('#sync-now').click();
+  await expect(anna.locator('main')).toContainText('Сеанс закончился');
+  await expect(anna.locator('#login')).toBeVisible();
+});

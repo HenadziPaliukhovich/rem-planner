@@ -357,6 +357,19 @@ test('выгрузка с сервера открывается самой пр�
   assert.equal(JSON.parse(text).files.p, `data:image/jpeg;base64,${Buffer.from('фото').toString('base64')}`);
 });
 
+test('выгрузка: занятое имя и несуществующая папка объясняются по-русски, файл не затирается', async (t) => {
+  const one = await start(t);
+  await one.stop();
+  const file = join(one.dir, 'out.json');
+  fs.writeFileSync(file, 'прежний');
+  const run = (path) => require('node:child_process').spawnSync(process.execPath,
+    ['--disable-warning=ExperimentalWarning', join(__dirname, '../server/cli.js'), 'export', path], { env: { ...process.env, DATA_DIR: one.dir }, encoding: 'utf8' });
+  assert.match(run(file).stderr, /уже есть/);
+  assert.equal(fs.readFileSync(file, 'utf8'), 'прежний');
+  assert.match(run(join(one.dir, 'нет', 'out.json')).stderr, /нет такой папки/);
+  assert.equal(run(join(one.dir, 'new.json')).status, 0);
+});
+
 test('одно время, разное содержание: оба устройства получают одну и ту же версию', async (t) => {
   // Так бывает у данных первого формата: у всех перенесённых записей одно и то же время.
   const { signIn, sync, store } = await start(t);

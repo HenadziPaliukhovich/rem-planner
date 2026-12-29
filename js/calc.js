@@ -225,13 +225,16 @@
     return Math.round((material.bought - material.used) * 1000) / 1000;
   }
 
+  // Не куплено ничего или куплена только часть: остаток ещё предстоит оплатить.
+  const isToBuy = (item) => item.status === 'need' || (item.status === 'stock' && item.bought > 0 && item.bought < item.qty);
+
   // Ближайшие траты по датам: неоплаченные платежи и материалы, которые ещё не заказаны.
   function cashPlan(state) {
     const last = '9999-99-99';
     return [
       ...state.payments.filter((item) => item.status === 'planned').map((item) =>
         ({ kind: 'payments', id: item.id, date: item.due, title: item.title, amount: item.amount, currency: item.currency })),
-      ...state.materials.filter((item) => item.status === 'need' && materialNeed(item).amount > 0).map((item) =>
+      ...state.materials.filter((item) => isToBuy(item) && materialNeed(item).amount > 0).map((item) =>
         ({ kind: 'materials', id: item.id, date: item.due, title: item.title, amount: materialNeed(item).amount, currency: item.currency })),
     ].sort((a, b) => ((a.date || last) < (b.date || last) ? -1 : 1));
   }
@@ -266,7 +269,7 @@
       add('documents', doc, doc.until, 'документ действует до');
     }
     for (const item of state.payments) if (item.status === 'planned') add('payments', item, item.due, 'платёж');
-    for (const item of state.materials) if (['need', 'ordered', 'transit'].includes(item.status)) add('materials', item, item.due, 'нужен материал');
+    for (const item of state.materials) if (isToBuy(item) || ['ordered', 'transit'].includes(item.status)) add('materials', item, item.due, 'нужен материал');
     for (const order of state.orders) if (order.status !== 'accepted') add('orders', order, order.due, 'срок наряда');
     for (const defect of state.defects) if (['open', 'doing'].includes(defect.status)) add('defects', defect, defect.due, 'устранить дефект');
     return list.sort((a, b) => (a.date < b.date ? -1 : a.date > b.date ? 1 : 0));
@@ -354,7 +357,7 @@
   root.Rem.calc = {
     isoDate, addDays, dayNumber, isOverdue, progress, sumItems, totalsByCurrency, totalsByStage,
     waitingTasks, makesCycle, stageConflicts, stagePercent, projectPercent, closeProblems, coldStages,
-    ratesOf, convert, moneyRows, forecast, totalInByn, sumByCurrency, expensesByMonth, materialNeed, materialRest, cashPlan, orderMoney,
+    ratesOf, convert, moneyRows, forecast, totalInByn, sumByCurrency, expensesByMonth, materialNeed, materialRest, isToBuy, cashPlan, orderMoney,
     deadlines, roomSizes, CALCULATORS, calculate,
   };
 })(globalThis);
